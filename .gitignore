@@ -1,0 +1,24 @@
+# Dependencies & build output
+node_modules/
+dist/
+src-tauri/target/
+*.tsbuildinfo
+
+# Environment & local files
+.env
+.env.*
+*.local
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+
+# Scratch docs & local reference source folders (do not publish)
+HANDOFF.md
+UI-REVIEW.md
+Kv Value/
+ASHRAE Chapter 22 Pipe Sizing.pdf
+logo ideas/
+color palettes/

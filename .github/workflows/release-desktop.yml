@@ -1,0 +1,67 @@
+name: Build Windows Desktop App
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust dependencies
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install npm dependencies
+        run: npm install
+
+      - name: Run type-check and unit tests
+        run: |
+          npm run typecheck
+          npm run test
+
+      - name: Restore app icons and generate Tauri desktop icons
+        run: |
+          node scripts/ensure-icons.mjs
+          npx tauri icon public/pwa-512x512.png
+
+      - name: Build Tauri v2 installer (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run tauri:build
+
+      - name: Build and attach Tauri v2 installer to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: HeadFlow ${{ github.ref_name }}
+          releaseBody: 'Download the Windows installer (`.msi`) below. Note: HeadFlow v1.0.0 is open-source and unsigned, so Windows may show an "Unknown publisher" UAC prompt during installation.'
+          releaseDraft: true
+          prerelease: false
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: headflow-windows-installer
+          path: src-tauri/target/release/bundle/msi/*.msi
+          if-no-files-found: error
