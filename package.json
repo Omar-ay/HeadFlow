@@ -1,7 +1,7 @@
 {
   "name": "headflow",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "HeadFlow - Open-source pump head and hydraulic pipe sizing calculator app",
   "license": "MIT",
   "author": "Eng. Omar Ayyash <omar.m.ayyash@outlook.com>",
@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.13.0",
+    "@tauri-apps/plugin-dialog": "^2.9.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "exceljs": "^4.4.0",

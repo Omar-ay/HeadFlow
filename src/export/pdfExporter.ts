@@ -27,9 +27,18 @@ import {
   velocityUnitLabel,
 } from '../engine';
 import {
+  DEFAULT_KV_CATALOG_CONFIG,
   DEFAULT_PDF_EXPORT_OPTIONS,
+  DEFAULT_PDF_SCHEDULE_COLUMNS,
+  type KvManufacturerId,
+  type KvValveCategory,
   type LimitStatus,
+  type PdfDivisionColumnKey,
+  type PdfEquipmentColumnKey,
   type PdfExportOptions,
+  type PdfFittingColumnKey,
+  type PdfPipeColumnKey,
+  type PdfScheduleColumns,
   type ProjectState,
   type WorkspaceDividerResult,
   type WorkspaceEquipmentItem,
@@ -41,7 +50,8 @@ import {
   type WorkspaceSummaryResult,
 } from '../types';
 import { fitDimensionsInBox, parseLogoDataUrl } from '../lib/branding';
-import { buildExportFilename, triggerBlobDownload } from './download';
+import { saveBinaryFileWithPicker, type BinarySaveResult } from '../lib/fileSystem';
+import { buildExportFilename } from './download';
 import {
   buildItemDivisionMap,
   densityUnitLabel,
@@ -83,6 +93,110 @@ const MARGIN_X = 12;
 const MARGIN_TOP = 22;
 const MARGIN_BOTTOM = 16;
 const CONTENT_W = PAGE_W - 2 * MARGIN_X; // 273 mm
+
+const KV_MANUFACTURER_LABELS: Record<KvManufacturerId, string> = {
+  CRANE: 'Crane Fluid Systems',
+  MAPLEF: 'Maplef',
+  HERZ: 'HERZ Armaturen',
+  DANFOSS: 'Danfoss',
+  IMI_TA: 'IMI Hydronic (TA)',
+  OVENTROP: 'Oventrop',
+  BRAY: 'Bray Controls',
+};
+
+const KV_VALVE_CATEGORY_LABELS: Record<KvValveCategory, string> = {
+  VALVE_BALANCING_DRV: 'DRV Balancing',
+  VALVE_BUTTERFLY: 'Butterfly',
+  VALVE_BALL: 'Ball',
+  VALVE_LIFT_CHECK: 'Wafer Check',
+  Y_STRAINER_K: 'Y-Strainer',
+};
+
+const KV_NON_AFFILIATION_DISCLAIMER =
+  'Manufacturer Kv values are compiled from publicly available technical datasheets for preliminary design reference only. HeadFlow is not affiliated with, sponsored by, or endorsed by any listed manufacturer. Verify final selections against the latest official submittal.';
+
+interface DivisionScheduleEntry {
+  res: WorkspaceDividerResult;
+  pipeDpPa: number;
+  fittingsDpPa: number;
+  equipmentDpPa: number;
+}
+
+interface PdfColumnDescriptor<K extends string, Entry> {
+  key: K;
+  header: string;
+  widthWeight: number;
+  halign?: 'left' | 'center' | 'right';
+  fontStyle?: 'bold' | 'normal';
+  getValue: (entry: Entry) => string;
+  getFootValue?: () => string;
+  getEmptyValue?: () => string;
+}
+
+interface ResolvedScheduleLayout<K extends string, Entry> {
+  activeCols: PdfColumnDescriptor<K, Entry>[];
+  indexByKey: Map<K, number>;
+  headers: string[];
+  columnStyles: Record<
+    number,
+    { halign?: 'left' | 'center' | 'right'; fontStyle?: 'bold' | 'normal'; cellWidth: number }
+  >;
+}
+
+/**
+ * Merges partial or undefined PDF schedule column selections with all-true defaults.
+ */
+export function mergeScheduleColumns(
+  partial?: Partial<PdfScheduleColumns>,
+): PdfScheduleColumns {
+  return {
+    divisions: { ...DEFAULT_PDF_SCHEDULE_COLUMNS.divisions, ...partial?.divisions },
+    pipes: { ...DEFAULT_PDF_SCHEDULE_COLUMNS.pipes, ...partial?.pipes },
+    fittings: { ...DEFAULT_PDF_SCHEDULE_COLUMNS.fittings, ...partial?.fittings },
+    equipment: { ...DEFAULT_PDF_SCHEDULE_COLUMNS.equipment, ...partial?.equipment },
+  };
+}
+
+function resolveScheduleLayout<K extends string, Entry>(
+  descriptors: readonly PdfColumnDescriptor<K, Entry>[],
+  isColEnabled: (key: K) => boolean,
+  fallbackKey: K,
+): ResolvedScheduleLayout<K, Entry> {
+  let activeCols = descriptors.filter((col) => isColEnabled(col.key));
+  if (activeCols.length === 0) {
+    const fallback = descriptors.find((col) => col.key === fallbackKey) ?? descriptors[0];
+    activeCols = [fallback];
+  }
+
+  const totalWeight = activeCols.reduce((sum, col) => sum + col.widthWeight, 0) || 1;
+  let remainingW = CONTENT_W;
+  const columnStyles: Record<
+    number,
+    { halign?: 'left' | 'center' | 'right'; fontStyle?: 'bold' | 'normal'; cellWidth: number }
+  > = {};
+  const indexByKey = new Map<K, number>();
+
+  activeCols.forEach((col, idx) => {
+    indexByKey.set(col.key, idx);
+    const cellWidth =
+      idx === activeCols.length - 1
+        ? Number(Math.max(1, remainingW).toFixed(2))
+        : Number(((col.widthWeight / totalWeight) * CONTENT_W).toFixed(2));
+    remainingW -= cellWidth;
+    columnStyles[idx] = {
+      ...(col.halign ? { halign: col.halign } : {}),
+      ...(col.fontStyle ? { fontStyle: col.fontStyle } : {}),
+      cellWidth,
+    };
+  });
+
+  return {
+    activeCols,
+    indexByKey,
+    headers: activeCols.map((col) => col.header),
+    columnStyles,
+  };
+}
 
 function statusColors(status: LimitStatus): { bg: RgbTuple; fg: RgbTuple } {
   if (status === 'EXCEED') return { bg: EXCEED_BG, fg: EXCEED_TEXT };
@@ -132,6 +246,7 @@ export async function buildPdfDocument(
     ...DEFAULT_PDF_EXPORT_OPTIONS,
     ...options,
   };
+  const scheduleCols = mergeScheduleColumns(opts.scheduleColumns);
 
   const doc = new jsPDF({
     orientation: 'landscape',
@@ -161,13 +276,20 @@ export async function buildPdfDocument(
   const pipeEntries: Array<{ item: WorkspacePipeItem; res: WorkspacePipeResult; division: string }> = [];
   const fittingEntries: Array<{ item: WorkspaceFittingItem; res: WorkspaceFittingResult; division: string }> = [];
   const equipmentEntries: Array<{ item: WorkspaceEquipmentItem; res: WorkspaceEquipmentResult; division: string }> = [];
-  const dividerResults: WorkspaceDividerResult[] = [];
+  const divisionEntries: DivisionScheduleEntry[] = [];
+  let activeDivEntry: DivisionScheduleEntry | null = null;
 
   for (const item of items) {
     const res = resultMap.get(item.id);
     if (!res) continue;
     if (res.kind === 'DIVIDER') {
-      dividerResults.push(res);
+      activeDivEntry = {
+        res,
+        pipeDpPa: 0,
+        fittingsDpPa: 0,
+        equipmentDpPa: 0,
+      };
+      divisionEntries.push(activeDivEntry);
       continue;
     }
     // Strictly exclude frozen items from PDF export
@@ -177,12 +299,29 @@ export async function buildPdfDocument(
     const division = divisionMap.get(item.id) ?? '-';
     if (item.kind === 'PIPE' && res.kind === 'PIPE') {
       pipeEntries.push({ item, res, division });
+      if (activeDivEntry) activeDivEntry.pipeDpPa += res.totalDpPa;
     } else if (item.kind === 'FITTING' && res.kind === 'FITTING') {
       fittingEntries.push({ item, res, division });
+      if (activeDivEntry) activeDivEntry.fittingsDpPa += res.totalDpPa;
     } else if (item.kind === 'EQUIPMENT' && res.kind === 'EQUIPMENT') {
       equipmentEntries.push({ item, res, division });
+      if (activeDivEntry) activeDivEntry.equipmentDpPa += res.totalDpPa;
     }
   }
+
+  const kvConfig = state.kvCatalog ?? DEFAULT_KV_CATALOG_CONFIG;
+  const kvPresetLabel = KV_MANUFACTURER_LABELS[kvConfig.preset] ?? kvConfig.preset;
+  const kvOverrideList = (
+    Object.entries(kvConfig.overrides ?? {}) as Array<[KvValveCategory, KvManufacturerId | undefined]>
+  )
+    .filter((entry): entry is [KvValveCategory, KvManufacturerId] => Boolean(entry[1]))
+    .map(([cat, mfg]) => `${KV_VALVE_CATEGORY_LABELS[cat]}: ${KV_MANUFACTURER_LABELS[mfg] ?? mfg}`);
+  const kvCatalogText =
+    kvOverrideList.length > 0
+      ? `${kvPresetLabel} (+${kvOverrideList.length} override${kvOverrideList.length === 1 ? '' : 's'})`
+      : kvPresetLabel;
+  const kvOverrideDetailText =
+    kvOverrideList.length > 0 ? kvOverrideList.join(', ') : 'None (Uniform Preset)';
 
   const defaultMat = PIPE_MATERIAL_MAP[state.defaultMaterialId];
   const ashraeProfile = ASHRAE_VELOCITY_PROFILE_MAP[pumpSettings.ashraeVelocityProfile];
@@ -461,6 +600,14 @@ export async function buildPdfDocument(
           thirdRowRightLabel,
           thirdRowRightValue,
         ],
+        [
+          'Valve Kv Catalog',
+          pdfSafeText(kvCatalogText),
+          'Kv Overrides',
+          pdfSafeText(kvOverrideDetailText),
+          'Circuit Basis',
+          'Closed-Loop (dz_net = 0)',
+        ],
         ...(headerCompany
           ? [
               [
@@ -468,8 +615,8 @@ export async function buildPdfDocument(
                 headerCompany,
                 'Calculation Date',
                 headerDate,
-                'Circuit Basis',
-                'Closed-Loop (dz_net = 0)',
+                'System Tag',
+                headerTag,
               ],
             ]
           : []),
@@ -482,34 +629,88 @@ export async function buildPdfDocument(
   // =========================================================================
   // DIVISION SUBTOTALS (WHEN DIVIDERS EXIST)
   // =========================================================================
-  if (opts.includeDivisions && dividerResults.length > 0) {
+  if (opts.includeDivisions && divisionEntries.length > 0) {
     y = drawSectionHeading(doc, y, nextSectionTitle('WORKSPACE DIVISIONS SUBTOTALS'));
 
-    const divRows = dividerResults.map((div) => {
-      const share =
-        summary.netTdhPa > 0 ? `${((div.subtotalDpPa / summary.netTdhPa) * 100).toFixed(1)}%` : '0.0%';
-      return [
-        pdfSafeText(div.title || 'Division'),
-        String(div.itemCount),
-        fmtDp(div.subtotalDpPa),
-        headToDisplay(div.subtotalHeadM, unitSystem).toFixed(2),
-        share,
-      ];
-    });
+    const divisionDescriptors: PdfColumnDescriptor<PdfDivisionColumnKey, DivisionScheduleEntry>[] = [
+      {
+        key: 'division',
+        header: 'Workspace Division (Section Divider)',
+        widthWeight: 77,
+        halign: 'left',
+        fontStyle: 'bold',
+        getValue: (entry) => pdfSafeText(entry.res.title || 'Division'),
+      },
+      {
+        key: 'items',
+        header: 'Items',
+        widthWeight: 16,
+        halign: 'center',
+        getValue: (entry) => String(entry.res.itemCount),
+      },
+      {
+        key: 'pipeDp',
+        header: `Pipe dP (${dpUnit})`,
+        widthWeight: 30,
+        halign: 'right',
+        getValue: (entry) => fmtDp(entry.pipeDpPa),
+      },
+      {
+        key: 'fittingsDp',
+        header: `Fittings dP (${dpUnit})`,
+        widthWeight: 30,
+        halign: 'right',
+        getValue: (entry) => fmtDp(entry.fittingsDpPa),
+      },
+      {
+        key: 'equipmentDp',
+        header: `Equip. dP (${dpUnit})`,
+        widthWeight: 30,
+        halign: 'right',
+        getValue: (entry) => fmtDp(entry.equipmentDpPa),
+      },
+      {
+        key: 'subtotalDp',
+        header: `Division dP (${dpUnit})`,
+        widthWeight: 33,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: (entry) => fmtDp(entry.res.subtotalDpPa),
+      },
+      {
+        key: 'subtotalHead',
+        header: `Division Head (${headUnit})`,
+        widthWeight: 33,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: (entry) => headToDisplay(entry.res.subtotalHeadM, unitSystem).toFixed(2),
+      },
+      {
+        key: 'sharePct',
+        header: '% of Net TDH',
+        widthWeight: 24,
+        halign: 'right',
+        getValue: (entry) =>
+          summary.netTdhPa > 0
+            ? `${((entry.res.subtotalDpPa / summary.netTdhPa) * 100).toFixed(1)}%`
+            : '0.0%',
+      },
+    ];
+
+    const divLayout = resolveScheduleLayout(
+      divisionDescriptors,
+      (key) => scheduleCols.divisions[key] !== false,
+      'division',
+    );
+    const divRows = divisionEntries.map((entry) =>
+      divLayout.activeCols.map((col) => col.getValue(entry)),
+    );
 
     autoTable(doc, {
       startY: y,
       margin: { left: MARGIN_X, right: MARGIN_X, top: MARGIN_TOP, bottom: MARGIN_BOTTOM },
       theme: 'grid',
-      head: [
-        [
-          'Workspace Division (Section Divider)',
-          'Items',
-          `Division dP (${dpUnit})`,
-          `Division Head (${headUnit})`,
-          '% of Net TDH',
-        ],
-      ],
+      head: [divLayout.headers],
       body: divRows,
       styles: {
         font: 'helvetica',
@@ -525,13 +726,7 @@ export async function buildPdfDocument(
         fontStyle: 'bold',
       },
       alternateRowStyles: { fillColor: ZEBRA_BG },
-      columnStyles: {
-        0: { cellWidth: 145, fontStyle: 'bold' },
-        1: { halign: 'center', cellWidth: 22 },
-        2: { halign: 'right', cellWidth: 36, fontStyle: 'bold' },
-        3: { halign: 'right', cellWidth: 36, fontStyle: 'bold' },
-        4: { halign: 'right', cellWidth: 34 },
-      },
+      columnStyles: divLayout.columnStyles,
     });
 
     y = getLastAutoTableY(doc, y + 16) + 4;
@@ -543,167 +738,239 @@ export async function buildPdfDocument(
   if (opts.includePipes) {
     y = drawSectionHeading(doc, y, nextSectionTitle('PIPES HYDRAULIC SCHEDULE (STRAIGHT PIPE FRICTION)'));
 
+    type PipeScheduleEntry = { item: WorkspacePipeItem; res: WorkspacePipeResult; division: string };
     const showLimitsCol = opts.includeDesignFlowAndLimits;
-
-    const pipeBodyRows = pipeEntries.map(({ item: pipe, res, division }) => {
-      const worstStatus: LimitStatus =
-        res.velocityCheck.status === 'EXCEED' || res.frictionRateCheck.status === 'EXCEED'
-          ? 'EXCEED'
-          : res.velocityCheck.status === 'CAUTION' || res.frictionRateCheck.status === 'CAUTION'
-            ? 'CAUTION'
-            : 'PASS';
-
-      const baseRow = [
-        pdfSafeText(division),
-        pdfSafeText(res.effectiveRef),
-        pdfSafeText(pipe.name),
-        String(res.quantity),
-        pdfSafeText(formatMaterialShort(pipe.materialId)),
-        pdfSafeText(formatPipeSizeExport(pipe.nps, unitSystem)),
-        diameterToDisplay(res.pipeDim.idMm, unitSystem).toFixed(unitSystem === 'SI' ? 2 : 3),
-        flowToDisplay(pipe.flowM3s, unitSystem, siFlowUnit).toFixed(2),
-        lengthToDisplay(pipe.lengthM, unitSystem).toFixed(1),
-        velocityToDisplay(res.velocityMs, unitSystem).toFixed(2),
-        `${Math.round(res.reynolds).toLocaleString('en-US')}\n${formatRegimeLabel(res.regime)}`,
-        res.darcyF.toFixed(4),
-        frictionRateToDisplay(
-          res.frictionRatePaPerM,
-          summary.fluid.densityKgM3,
-          unitSystem,
-        ).toFixed(unitSystem === 'SI' ? 1 : 2),
-        fmtDp(res.unitDpPa),
-        fmtDp(res.totalDpPa),
-        headToDisplay(res.totalHeadM, unitSystem).toFixed(2),
-      ];
-
-      if (showLimitsCol) {
-        baseRow.push(worstStatus);
-      }
-      return baseRow;
-    });
-
     const totalPipeQty = pipeEntries.reduce((acc, p) => acc + p.res.quantity, 0);
     const totalWeightedLen = pipeEntries.reduce(
       (acc, p) => acc + p.res.quantity * lengthToDisplay(p.item.lengthM, unitSystem),
       0,
     );
 
-    const pipeHeaders = [
-      'Division',
-      'Ref',
-      'Pipe Name / Tag',
-      'Qty',
-      'Material',
-      'Pipe Size',
-      `ID\n(${diamUnit})`,
-      `Flow\n(${pdfSafeText(flowUnit)})`,
-      `Len\n(${lenUnit})`,
-      `Vel\n(${velUnit})`,
-      'Re /\nRegime',
-      'Darcy\nf',
-      `Rate\n(${fricUnit})`,
-      `Unit dP\n(${dpUnit})`,
-      `Total dP\n(${dpUnit})`,
-      `Total Hd\n(${headUnit})`,
-    ];
-    if (showLimitsCol) {
-      pipeHeaders.push('ASHRAE');
-    }
-
-    const emptyPipeRow = [
-      '-',
-      '-',
-      'No pipe items defined.',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      '-',
-      zeroDpStr,
-      '0.00',
-    ];
-    if (showLimitsCol) {
-      emptyPipeRow.push('-');
-    }
-
-    const pipeFootRow = [
-      '',
-      '',
-      showLimitsCol ? 'TOTAL / PEAK (Qty-Weighted Pipes)' : 'TOTAL (Qty-Weighted Pipes)',
-      String(totalPipeQty),
-      '',
-      '',
-      '',
-      '',
-      totalWeightedLen.toFixed(1),
-      showLimitsCol ? velocityToDisplay(summary.maxVelocityMs, unitSystem).toFixed(2) : '',
-      '',
-      '',
-      showLimitsCol
-        ? frictionRateToDisplay(
-            summary.maxFrictionRatePaPerM,
+    const pipeDescriptors: PdfColumnDescriptor<PdfPipeColumnKey, PipeScheduleEntry>[] = [
+      {
+        key: 'division',
+        header: 'Division',
+        widthWeight: 20,
+        halign: 'left',
+        getValue: ({ division }) => pdfSafeText(division),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'ref',
+        header: 'Ref',
+        widthWeight: 13,
+        halign: 'center',
+        fontStyle: 'bold',
+        getValue: ({ res }) => pdfSafeText(res.effectiveRef),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'name',
+        header: 'Pipe Name / Tag',
+        widthWeight: 32,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(item.name),
+        getFootValue: () =>
+          showLimitsCol ? 'TOTAL / PEAK (Qty-Weighted Pipes)' : 'TOTAL (Qty-Weighted Pipes)',
+        getEmptyValue: () => 'No pipe items defined.',
+      },
+      {
+        key: 'qty',
+        header: 'Qty',
+        widthWeight: 8,
+        halign: 'center',
+        getValue: ({ res }) => String(res.quantity),
+        getFootValue: () => String(totalPipeQty),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'material',
+        header: 'Material',
+        widthWeight: 27,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(formatMaterialShort(item.materialId)),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'pipeSize',
+        header: 'Pipe Size',
+        widthWeight: 22,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(formatPipeSizeExport(item.nps, unitSystem)),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'id',
+        header: `ID\n(${diamUnit})`,
+        widthWeight: 12,
+        halign: 'right',
+        getValue: ({ res }) =>
+          diameterToDisplay(res.pipeDim.idMm, unitSystem).toFixed(unitSystem === 'SI' ? 2 : 3),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'flow',
+        header: `Flow\n(${pdfSafeText(flowUnit)})`,
+        widthWeight: 13,
+        halign: 'right',
+        getValue: ({ item }) => flowToDisplay(item.flowM3s, unitSystem, siFlowUnit).toFixed(2),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'length',
+        header: `Len\n(${lenUnit})`,
+        widthWeight: 12,
+        halign: 'right',
+        getValue: ({ item }) => lengthToDisplay(item.lengthM, unitSystem).toFixed(1),
+        getFootValue: () => totalWeightedLen.toFixed(1),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'velocity',
+        header: `Vel\n(${velUnit})`,
+        widthWeight: 12,
+        halign: 'right',
+        getValue: ({ res }) => velocityToDisplay(res.velocityMs, unitSystem).toFixed(2),
+        getFootValue: () =>
+          showLimitsCol ? velocityToDisplay(summary.maxVelocityMs, unitSystem).toFixed(2) : '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'reRegime',
+        header: 'Re /\nRegime',
+        widthWeight: 18,
+        halign: 'right',
+        getValue: ({ res }) =>
+          `${Math.round(res.reynolds).toLocaleString('en-US')}\n${formatRegimeLabel(res.regime)}`,
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'darcyF',
+        header: 'Darcy\nf',
+        widthWeight: 11,
+        halign: 'right',
+        getValue: ({ res }) => res.darcyF.toFixed(4),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'frictionRate',
+        header: `Rate\n(${fricUnit})`,
+        widthWeight: 14,
+        halign: 'right',
+        getValue: ({ res }) =>
+          frictionRateToDisplay(
+            res.frictionRatePaPerM,
             summary.fluid.densityKgM3,
             unitSystem,
-          ).toFixed(unitSystem === 'SI' ? 1 : 2)
-        : '',
-      '',
-      fmtDp(summary.totalPipeDpPa),
-      headToDisplay(summary.totalPipeHeadM, unitSystem).toFixed(2),
+          ).toFixed(unitSystem === 'SI' ? 1 : 2),
+        getFootValue: () =>
+          showLimitsCol
+            ? frictionRateToDisplay(
+                summary.maxFrictionRatePaPerM,
+                summary.fluid.densityKgM3,
+                unitSystem,
+              ).toFixed(unitSystem === 'SI' ? 1 : 2)
+            : '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'unitDp',
+        header: `Unit dP\n(${dpUnit})`,
+        widthWeight: 14,
+        halign: 'right',
+        getValue: ({ res }) => fmtDp(res.unitDpPa),
+        getFootValue: () => '',
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'totalDp',
+        header: `Total dP\n(${dpUnit})`,
+        widthWeight: 15,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: ({ res }) => fmtDp(res.totalDpPa),
+        getFootValue: () => fmtDp(summary.totalPipeDpPa),
+        getEmptyValue: () => zeroDpStr,
+      },
+      {
+        key: 'totalHead',
+        header: `Total Hd\n(${headUnit})`,
+        widthWeight: 14,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: ({ res }) => headToDisplay(res.totalHeadM, unitSystem).toFixed(2),
+        getFootValue: () => headToDisplay(summary.totalPipeHeadM, unitSystem).toFixed(2),
+        getEmptyValue: () => '0.00',
+      },
+      {
+        key: 'ashrae',
+        header: 'ASHRAE',
+        widthWeight: 16,
+        halign: 'center',
+        fontStyle: 'bold',
+        getValue: ({ res }) => {
+          const worstStatus: LimitStatus =
+            res.velocityCheck.status === 'EXCEED' || res.frictionRateCheck.status === 'EXCEED'
+              ? 'EXCEED'
+              : res.velocityCheck.status === 'CAUTION' || res.frictionRateCheck.status === 'CAUTION'
+                ? 'CAUTION'
+                : 'PASS';
+          return worstStatus;
+        },
+        getFootValue: () => summary.overallLimitStatus,
+        getEmptyValue: () => '-',
+      },
     ];
-    if (showLimitsCol) {
-      pipeFootRow.push(summary.overallLimitStatus);
-    }
 
-    const pipeColumnStyles: Record<number, { halign?: 'left' | 'center' | 'right'; fontStyle?: 'bold' | 'normal'; cellWidth: number }> = showLimitsCol
-      ? {
-          0: { halign: 'left', cellWidth: 20 },
-          1: { halign: 'center', fontStyle: 'bold', cellWidth: 13 },
-          2: { halign: 'left', cellWidth: 32 },
-          3: { halign: 'center', cellWidth: 8 },
-          4: { halign: 'left', cellWidth: 27 },
-          5: { halign: 'left', cellWidth: 22 },
-          6: { halign: 'right', cellWidth: 12 },
-          7: { halign: 'right', cellWidth: 13 },
-          8: { halign: 'right', cellWidth: 12 },
-          9: { halign: 'right', cellWidth: 12 },
-          10: { halign: 'right', cellWidth: 18 },
-          11: { halign: 'right', cellWidth: 11 },
-          12: { halign: 'right', cellWidth: 14 },
-          13: { halign: 'right', cellWidth: 14 },
-          14: { halign: 'right', fontStyle: 'bold', cellWidth: 15 },
-          15: { halign: 'right', fontStyle: 'bold', cellWidth: 14 },
-          16: { halign: 'center', fontStyle: 'bold', cellWidth: 16 },
-        }
-      : {
-          0: { halign: 'left', cellWidth: 26 },
-          1: { halign: 'center', fontStyle: 'bold', cellWidth: 13 },
-          2: { halign: 'left', cellWidth: 42 },
-          3: { halign: 'center', cellWidth: 8 },
-          4: { halign: 'left', cellWidth: 27 },
-          5: { halign: 'left', cellWidth: 22 },
-          6: { halign: 'right', cellWidth: 12 },
-          7: { halign: 'right', cellWidth: 13 },
-          8: { halign: 'right', cellWidth: 12 },
-          9: { halign: 'right', cellWidth: 12 },
-          10: { halign: 'right', cellWidth: 18 },
-          11: { halign: 'right', cellWidth: 11 },
-          12: { halign: 'right', cellWidth: 14 },
-          13: { halign: 'right', cellWidth: 14 },
-          14: { halign: 'right', fontStyle: 'bold', cellWidth: 15 },
-          15: { halign: 'right', fontStyle: 'bold', cellWidth: 14 },
-        };
+    const pipeLayout = resolveScheduleLayout(
+      pipeDescriptors,
+      (key) =>
+        key === 'ashrae'
+          ? scheduleCols.pipes.ashrae !== false && showLimitsCol
+          : scheduleCols.pipes[key] !== false,
+      'name',
+    );
+
+    const pipeBodyRows = pipeEntries.map((entry) =>
+      pipeLayout.activeCols.map((col) => col.getValue(entry)),
+    );
+
+    const fallbackLabelKey = (['division', 'ref', 'material', 'pipeSize'] as const).find((k) =>
+      pipeLayout.indexByKey.has(k),
+    );
+    const pipeLabelColIdx =
+      pipeLayout.indexByKey.get('name') ??
+      (fallbackLabelKey ? pipeLayout.indexByKey.get(fallbackLabelKey) : undefined);
+    const pipeQtyColIdx = pipeLayout.indexByKey.get('qty');
+    const pipeAshraeColIdx = pipeLayout.indexByKey.get('ashrae');
+
+    const emptyPipeRow = pipeLayout.activeCols.map((col, idx) => {
+      if (!pipeLayout.indexByKey.has('name') && pipeLabelColIdx === idx) {
+        return 'No pipe items defined.';
+      }
+      return col.getEmptyValue ? col.getEmptyValue() : '-';
+    });
+
+    const pipeFootRow = pipeLayout.activeCols.map((col, idx) => {
+      if (!pipeLayout.indexByKey.has('name') && pipeLabelColIdx === idx) {
+        return showLimitsCol ? 'TOTAL / PEAK' : 'TOTAL';
+      }
+      return col.getFootValue ? col.getFootValue() : '';
+    });
 
     autoTable(doc, {
       startY: y,
       margin: { left: MARGIN_X, right: MARGIN_X, top: MARGIN_TOP, bottom: MARGIN_BOTTOM },
       theme: 'grid',
-      head: [pipeHeaders],
+      head: [pipeLayout.headers],
       body: pipeBodyRows.length > 0 ? pipeBodyRows : [emptyPipeRow],
       foot: [pipeFootRow],
       styles: {
@@ -731,18 +998,18 @@ export async function buildPdfDocument(
       alternateRowStyles: {
         fillColor: ZEBRA_BG,
       },
-      columnStyles: pipeColumnStyles,
+      columnStyles: pipeLayout.columnStyles,
       didParseCell: (data) => {
-        if (data.section === 'foot' && data.column.index === 2) {
+        if (data.section === 'foot' && pipeLabelColIdx !== undefined && data.column.index === pipeLabelColIdx) {
           data.cell.styles.halign = 'left';
         }
-        if (data.section === 'foot' && data.column.index === 3) {
+        if (data.section === 'foot' && pipeQtyColIdx !== undefined && data.column.index === pipeQtyColIdx) {
           data.cell.styles.halign = 'center';
         }
         if (
-          showLimitsCol &&
+          pipeAshraeColIdx !== undefined &&
           (data.section === 'body' || data.section === 'foot') &&
-          data.column.index === 16
+          data.column.index === pipeAshraeColIdx
         ) {
           const val = String(data.cell.raw ?? '') as LimitStatus;
           if (val === 'PASS' || val === 'CAUTION' || val === 'EXCEED') {
@@ -764,70 +1031,174 @@ export async function buildPdfDocument(
   if (opts.includeFittings) {
     y = drawSectionHeading(doc, y, nextSectionTitle('FITTINGS & MINOR LOSSES SCHEDULE (CRANE TP-410)'));
 
-    const fitRows = fittingEntries.map(({ item: fit, res: fRes, division }) => [
-      pdfSafeText(division),
-      pdfSafeText(fRes.effectiveRef),
-      pdfSafeText(fit.name),
-      pdfSafeText(formatLinkedPipeLabel(fRes.parentRef)),
-      pdfSafeText(formatFittingTypeLabel(fit)),
-      pdfSafeText(formatConnectionLabel(fRes.resolvedConnection)),
-      pdfSafeText(formatFittingGeometry(fit, fRes, unitSystem)),
-      pdfSafeText(formatPipeSizeExport(fRes.resolvedNps, unitSystem)),
-      String(fRes.effectiveQuantity),
-      fRes.kRefSection.toFixed(3),
-      fRes.totalK.toFixed(3),
-      fmtDp(fRes.unitDpPa),
-      fmtDp(fRes.totalDpPa),
-      headToDisplay(fRes.totalHeadM, unitSystem).toFixed(2),
-      pdfSafeText(fRes.standardRefId),
-    ]);
+    type FittingScheduleEntry = { item: WorkspaceFittingItem; res: WorkspaceFittingResult; division: string };
+
+    const fittingDescriptors: PdfColumnDescriptor<PdfFittingColumnKey, FittingScheduleEntry>[] = [
+      {
+        key: 'division',
+        header: 'Division',
+        widthWeight: 23,
+        halign: 'left',
+        getValue: ({ division }) => pdfSafeText(division),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'ref',
+        header: 'Ref',
+        widthWeight: 12,
+        halign: 'center',
+        fontStyle: 'bold',
+        getValue: ({ res }) => pdfSafeText(res.effectiveRef),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'name',
+        header: 'Fitting Name / Tag',
+        widthWeight: 32,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(item.name),
+        getEmptyValue: () => 'No fittings defined in this workspace.',
+      },
+      {
+        key: 'linkedPipe',
+        header: 'Linked Pipe',
+        widthWeight: 18,
+        halign: 'center',
+        getValue: ({ res }) => pdfSafeText(formatLinkedPipeLabel(res.parentRef)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'type',
+        header: 'Type',
+        widthWeight: 22,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(formatFittingTypeLabel(item)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'connection',
+        header: 'Connection',
+        widthWeight: 19,
+        halign: 'left',
+        getValue: ({ res }) => pdfSafeText(formatConnectionLabel(res.resolvedConnection)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'geometry',
+        header: 'Geometry',
+        widthWeight: 28,
+        halign: 'left',
+        getValue: ({ item, res }) => pdfSafeText(formatFittingGeometry(item, res, unitSystem)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'pipeSize',
+        header: 'Pipe Size',
+        widthWeight: 19,
+        halign: 'left',
+        getValue: ({ res }) => pdfSafeText(formatPipeSizeExport(res.resolvedNps, unitSystem)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'qty',
+        header: 'Qty',
+        widthWeight: 12,
+        halign: 'center',
+        getValue: ({ res }) => String(res.effectiveQuantity),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'unitK',
+        header: 'Unit K',
+        widthWeight: 13,
+        halign: 'right',
+        getValue: ({ res }) => res.kRefSection.toFixed(3),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'totalK',
+        header: 'Total K',
+        widthWeight: 13,
+        halign: 'right',
+        getValue: ({ res }) => res.totalK.toFixed(3),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'unitDp',
+        header: `Unit dP\n(${dpUnit})`,
+        widthWeight: 14,
+        halign: 'right',
+        getValue: ({ res }) => fmtDp(res.unitDpPa),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'totalDp',
+        header: `Total dP\n(${dpUnit})`,
+        widthWeight: 15,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: ({ res }) => fmtDp(res.totalDpPa),
+        getFootValue: () => fmtDp(summary.totalFittingsDpPa),
+        getEmptyValue: () => zeroDpStr,
+      },
+      {
+        key: 'totalHead',
+        header: `Total Hd\n(${headUnit})`,
+        widthWeight: 15,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: ({ res }) => headToDisplay(res.totalHeadM, unitSystem).toFixed(2),
+        getFootValue: () => headToDisplay(summary.totalFittingsHeadM, unitSystem).toFixed(2),
+        getEmptyValue: () => '0.00',
+      },
+      {
+        key: 'stdRef',
+        header: 'Std Ref',
+        widthWeight: 18,
+        halign: 'center',
+        getValue: ({ res }) => pdfSafeText(res.standardRefId),
+        getEmptyValue: () => '-',
+      },
+    ];
+
+    const fitLayout = resolveScheduleLayout(
+      fittingDescriptors,
+      (key) => scheduleCols.fittings[key] !== false,
+      'name',
+    );
+    const fitRows = fittingEntries.map((entry) =>
+      fitLayout.activeCols.map((col) => col.getValue(entry)),
+    );
+
+    const firstFitTotalIdx = Math.min(
+      fitLayout.indexByKey.get('totalDp') ?? Number.POSITIVE_INFINITY,
+      fitLayout.indexByKey.get('totalHead') ?? Number.POSITIVE_INFINITY,
+    );
+    const fitFootLabelSpan = Number.isFinite(firstFitTotalIdx)
+      ? firstFitTotalIdx
+      : fitLayout.activeCols.length;
+
+    const emptyFitRow = fitLayout.activeCols.map((col, idx) => {
+      if (!fitLayout.indexByKey.has('name') && idx === 0 && col.key !== 'totalDp' && col.key !== 'totalHead') {
+        return 'No fittings defined in this workspace.';
+      }
+      return col.getEmptyValue ? col.getEmptyValue() : '-';
+    });
+
+    const fitFootRow = fitLayout.activeCols.map((col, idx) => {
+      if (idx === 0 && fitFootLabelSpan > 0) {
+        return 'GRAND TOTAL - FITTINGS & MINOR LOSSES (Qty x Unit dP)';
+      }
+      return col.getFootValue ? col.getFootValue() : '';
+    });
 
     autoTable(doc, {
       startY: y,
       margin: { left: MARGIN_X, right: MARGIN_X, top: MARGIN_TOP, bottom: MARGIN_BOTTOM },
       theme: 'grid',
-      head: [
-        [
-          'Division',
-          'Ref',
-          'Fitting Name / Tag',
-          'Linked Pipe',
-          'Type',
-          'Connection',
-          'Geometry',
-          'Pipe Size',
-          'Qty',
-          'Unit K',
-          'Total K',
-          `Unit dP\n(${dpUnit})`,
-          `Total dP\n(${dpUnit})`,
-          `Total Hd\n(${headUnit})`,
-          'Std Ref',
-        ],
-      ],
-      body:
-        fitRows.length > 0
-          ? fitRows
-          : [['-', '-', 'No fittings defined in this workspace.', '-', '-', '-', '-', '-', '-', '-', '-', '-', zeroDpStr, '0.00', '-']],
-      foot: [
-        [
-          'GRAND TOTAL - FITTINGS & MINOR LOSSES (Qty x Unit dP)',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          fmtDp(summary.totalFittingsDpPa),
-          headToDisplay(summary.totalFittingsHeadM, unitSystem).toFixed(2),
-          '',
-        ],
-      ],
+      head: [fitLayout.headers],
+      body: fitRows.length > 0 ? fitRows : [emptyFitRow],
+      foot: [fitFootRow],
       styles: {
         font: 'helvetica',
         fontSize: 6.5,
@@ -849,26 +1220,12 @@ export async function buildPdfDocument(
         halign: 'right',
       },
       alternateRowStyles: { fillColor: ZEBRA_BG },
-      columnStyles: {
-        0: { cellWidth: 23 },
-        1: { halign: 'center', fontStyle: 'bold', cellWidth: 12 },
-        2: { cellWidth: 32 },
-        3: { halign: 'center', cellWidth: 18 },
-        4: { cellWidth: 22 },
-        5: { cellWidth: 19 },
-        6: { cellWidth: 28 },
-        7: { cellWidth: 19 },
-        8: { halign: 'center', cellWidth: 12 },
-        9: { halign: 'right', cellWidth: 13 },
-        10: { halign: 'right', cellWidth: 13 },
-        11: { halign: 'right', cellWidth: 14 },
-        12: { halign: 'right', fontStyle: 'bold', cellWidth: 15 },
-        13: { halign: 'right', fontStyle: 'bold', cellWidth: 15 },
-        14: { halign: 'center', cellWidth: 18 },
-      },
+      columnStyles: fitLayout.columnStyles,
       didParseCell: (data) => {
-        if (data.section === 'foot' && data.column.index === 0) {
-          data.cell.colSpan = 12;
+        if (data.section === 'foot' && fitFootLabelSpan > 0 && data.column.index === 0) {
+          if (fitFootLabelSpan > 1) {
+            data.cell.colSpan = fitFootLabelSpan;
+          }
           data.cell.styles.halign = 'left';
         }
       },
@@ -883,72 +1240,166 @@ export async function buildPdfDocument(
   if (opts.includeEquipment) {
     y = drawSectionHeading(doc, y, nextSectionTitle('EQUIPMENT & VALVES SCHEDULE (DATASHEET dP / Cv / Kv)'));
 
-    const eqRows = equipmentEntries.map(({ item: eq, res: eRes, division }) => {
-      const modeAndInput = `${formatEquipmentModeLabel(eq.mode)}: ${formatEquipmentInputValue(eq, unitSystem, siPressUnit)}`;
-      const notesBits: string[] = [];
-      if (eq.mode === 'CV' && eRes.equivalentKv !== undefined) {
-        notesBits.push(`Kv=${eRes.equivalentKv.toFixed(2)}`);
-      } else if (eq.mode === 'KV' && eRes.equivalentCv !== undefined) {
-        notesBits.push(`Cv=${eRes.equivalentCv.toFixed(2)}`);
-      }
-      if (eq.notes?.trim()) notesBits.push(eq.notes.trim());
+    type EquipmentScheduleEntry = {
+      item: WorkspaceEquipmentItem;
+      res: WorkspaceEquipmentResult;
+      division: string;
+    };
 
-      return [
-        pdfSafeText(division),
-        pdfSafeText(eRes.effectiveRef),
-        pdfSafeText(eq.name),
-        pdfSafeText(formatLinkedPipeLabel(eRes.parentRef)),
-        pdfSafeText(formatEquipmentCategoryLabel(eq.category)),
-        pdfSafeText(modeAndInput),
-        flowToDisplay(eRes.resolvedFlowM3s, unitSystem, siFlowUnit).toFixed(2),
-        String(eRes.effectiveQuantity),
-        fmtDp(eRes.unitDpPa),
-        fmtDp(eRes.totalDpPa),
-        headToDisplay(eRes.totalHeadM, unitSystem).toFixed(2),
-        pdfSafeText(notesBits.join(' | ') || '-'),
-      ];
+    const equipmentDescriptors: PdfColumnDescriptor<PdfEquipmentColumnKey, EquipmentScheduleEntry>[] = [
+      {
+        key: 'division',
+        header: 'Division',
+        widthWeight: 25,
+        halign: 'left',
+        getValue: ({ division }) => pdfSafeText(division),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'ref',
+        header: 'Ref',
+        widthWeight: 12,
+        halign: 'center',
+        fontStyle: 'bold',
+        getValue: ({ res }) => pdfSafeText(res.effectiveRef),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'name',
+        header: 'Equipment Name / Tag',
+        widthWeight: 36,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(item.name),
+        getEmptyValue: () => 'No equipment or control/balancing valves defined.',
+      },
+      {
+        key: 'linkedPipe',
+        header: 'Linked Pipe',
+        widthWeight: 18,
+        halign: 'center',
+        getValue: ({ res }) => pdfSafeText(formatLinkedPipeLabel(res.parentRef)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'category',
+        header: 'Category',
+        widthWeight: 22,
+        halign: 'left',
+        getValue: ({ item }) => pdfSafeText(formatEquipmentCategoryLabel(item.category)),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'modeInput',
+        header: 'Mode & Input',
+        widthWeight: 34,
+        halign: 'left',
+        getValue: ({ item }) =>
+          pdfSafeText(
+            `${formatEquipmentModeLabel(item.mode)}: ${formatEquipmentInputValue(item, unitSystem, siPressUnit)}`,
+          ),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'flow',
+        header: `Flow\n(${pdfSafeText(flowUnit)})`,
+        widthWeight: 15,
+        halign: 'right',
+        getValue: ({ res }) => flowToDisplay(res.resolvedFlowM3s, unitSystem, siFlowUnit).toFixed(2),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'qty',
+        header: 'Qty',
+        widthWeight: 12,
+        halign: 'center',
+        getValue: ({ res }) => String(res.effectiveQuantity),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'unitDp',
+        header: `Unit dP\n(${dpUnit})`,
+        widthWeight: 17,
+        halign: 'right',
+        getValue: ({ res }) => fmtDp(res.unitDpPa),
+        getEmptyValue: () => '-',
+      },
+      {
+        key: 'totalDp',
+        header: `Total dP\n(${dpUnit})`,
+        widthWeight: 18,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: ({ res }) => fmtDp(res.totalDpPa),
+        getFootValue: () => fmtDp(summary.totalEquipmentDpPa),
+        getEmptyValue: () => zeroDpStr,
+      },
+      {
+        key: 'totalHead',
+        header: `Total Hd\n(${headUnit})`,
+        widthWeight: 18,
+        halign: 'right',
+        fontStyle: 'bold',
+        getValue: ({ res }) => headToDisplay(res.totalHeadM, unitSystem).toFixed(2),
+        getFootValue: () => headToDisplay(summary.totalEquipmentHeadM, unitSystem).toFixed(2),
+        getEmptyValue: () => '0.00',
+      },
+      {
+        key: 'notes',
+        header: 'Notes / Equivalent Cv-Kv',
+        widthWeight: 46,
+        halign: 'left',
+        getValue: ({ item, res }) => {
+          const notesBits: string[] = [];
+          if (item.mode === 'CV' && res.equivalentKv !== undefined) {
+            notesBits.push(`Kv=${res.equivalentKv.toFixed(2)}`);
+          } else if (item.mode === 'KV' && res.equivalentCv !== undefined) {
+            notesBits.push(`Cv=${res.equivalentCv.toFixed(2)}`);
+          }
+          if (item.notes?.trim()) notesBits.push(item.notes.trim());
+          return pdfSafeText(notesBits.join(' | ') || '-');
+        },
+        getEmptyValue: () => '-',
+      },
+    ];
+
+    const eqLayout = resolveScheduleLayout(
+      equipmentDescriptors,
+      (key) => scheduleCols.equipment[key] !== false,
+      'name',
+    );
+    const eqRows = equipmentEntries.map((entry) =>
+      eqLayout.activeCols.map((col) => col.getValue(entry)),
+    );
+
+    const firstEqTotalIdx = Math.min(
+      eqLayout.indexByKey.get('totalDp') ?? Number.POSITIVE_INFINITY,
+      eqLayout.indexByKey.get('totalHead') ?? Number.POSITIVE_INFINITY,
+    );
+    const eqFootLabelSpan = Number.isFinite(firstEqTotalIdx)
+      ? firstEqTotalIdx
+      : eqLayout.activeCols.length;
+
+    const emptyEqRow = eqLayout.activeCols.map((col, idx) => {
+      if (!eqLayout.indexByKey.has('name') && idx === 0 && col.key !== 'totalDp' && col.key !== 'totalHead') {
+        return 'No equipment or control/balancing valves defined.';
+      }
+      return col.getEmptyValue ? col.getEmptyValue() : '-';
+    });
+
+    const eqFootRow = eqLayout.activeCols.map((col, idx) => {
+      if (idx === 0 && eqFootLabelSpan > 0) {
+        return 'GRAND TOTAL - EQUIPMENT & VALVES LOSSES (Qty x Unit dP)';
+      }
+      return col.getFootValue ? col.getFootValue() : '';
     });
 
     autoTable(doc, {
       startY: y,
       margin: { left: MARGIN_X, right: MARGIN_X, top: MARGIN_TOP, bottom: MARGIN_BOTTOM },
       theme: 'grid',
-      head: [
-        [
-          'Division',
-          'Ref',
-          'Equipment Name / Tag',
-          'Linked Pipe',
-          'Category',
-          'Mode & Input',
-          `Flow\n(${pdfSafeText(flowUnit)})`,
-          'Qty',
-          `Unit dP\n(${dpUnit})`,
-          `Total dP\n(${dpUnit})`,
-          `Total Hd\n(${headUnit})`,
-          'Notes / Equivalent Cv-Kv',
-        ],
-      ],
-      body:
-        eqRows.length > 0
-          ? eqRows
-          : [['-', '-', 'No equipment or control/balancing valves defined.', '-', '-', '-', '-', '-', '-', zeroDpStr, '0.00', '-']],
-      foot: [
-        [
-          'GRAND TOTAL - EQUIPMENT & VALVES LOSSES (Qty x Unit dP)',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          '',
-          fmtDp(summary.totalEquipmentDpPa),
-          headToDisplay(summary.totalEquipmentHeadM, unitSystem).toFixed(2),
-          '',
-        ],
-      ],
+      head: [eqLayout.headers],
+      body: eqRows.length > 0 ? eqRows : [emptyEqRow],
+      foot: [eqFootRow],
       styles: {
         font: 'helvetica',
         fontSize: 6.6,
@@ -970,23 +1421,12 @@ export async function buildPdfDocument(
         halign: 'right',
       },
       alternateRowStyles: { fillColor: ZEBRA_BG },
-      columnStyles: {
-        0: { cellWidth: 25 },
-        1: { halign: 'center', fontStyle: 'bold', cellWidth: 12 },
-        2: { cellWidth: 36 },
-        3: { halign: 'center', cellWidth: 18 },
-        4: { cellWidth: 22 },
-        5: { cellWidth: 34 },
-        6: { halign: 'right', cellWidth: 15 },
-        7: { halign: 'center', cellWidth: 12 },
-        8: { halign: 'right', cellWidth: 17 },
-        9: { halign: 'right', fontStyle: 'bold', cellWidth: 18 },
-        10: { halign: 'right', fontStyle: 'bold', cellWidth: 18 },
-        11: { cellWidth: 46 },
-      },
+      columnStyles: eqLayout.columnStyles,
       didParseCell: (data) => {
-        if (data.section === 'foot' && data.column.index === 0) {
-          data.cell.colSpan = 9;
+        if (data.section === 'foot' && eqFootLabelSpan > 0 && data.column.index === 0) {
+          if (eqFootLabelSpan > 1) {
+            data.cell.colSpan = eqFootLabelSpan;
+          }
           data.cell.styles.halign = 'left';
         }
       },
@@ -1353,6 +1793,26 @@ export async function buildPdfDocument(
         }
       },
     });
+
+    y = getLastAutoTableY(doc, y + 30) + 3;
+    const kvNoteText = pdfSafeText(
+      `Active Valve Kv Catalog: ${kvCatalogText}${kvOverrideList.length > 0 ? ` (${kvOverrideDetailText})` : ''}. ${KV_NON_AFFILIATION_DISCLAIMER}`,
+    );
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(6.6);
+    const kvNoteLines = doc.splitTextToSize(kvNoteText, CONTENT_W - 6) as string[];
+    const kvBoxH = kvNoteLines.length * 3.2 + 4;
+    if (y + kvBoxH > PAGE_H - MARGIN_BOTTOM) {
+      doc.addPage();
+      y = MARGIN_TOP;
+    }
+    doc.setFillColor(...ZEBRA_BG);
+    doc.setDrawColor(...BORDER_GRAY);
+    doc.setLineWidth(0.2);
+    doc.roundedRect(MARGIN_X, y, CONTENT_W, kvBoxH, 1.2, 1.2, 'FD');
+    doc.setTextColor(...SLATE_MUTED);
+    doc.text(kvNoteLines, MARGIN_X + 3, y + 3.8);
+    y += kvBoxH + 2;
   }
 
   // Fallback notice if user unchecked every single section
@@ -1378,15 +1838,20 @@ export async function buildPdfDocument(
 }
 
 /**
- * Generates the A4 landscape engineering calculation PDF and triggers a browser file download.
+ * Generates the A4 landscape engineering calculation PDF lazily after acquiring a save
+ * destination via native Tauri save dialog, File System Access API, or browser download.
  */
 export async function exportProjectToPdf(
   state: ProjectState,
   summary: WorkspaceSummaryResult,
   options?: Partial<PdfExportOptions>,
-): Promise<void> {
-  const doc = await buildPdfDocument(state, summary, options);
-  const arrayBuffer = doc.output('arraybuffer');
-  const blob = new Blob([arrayBuffer], { type: 'application/pdf' });
-  triggerBlobDownload(blob, buildExportFilename(state, 'pdf'));
+): Promise<BinarySaveResult> {
+  return saveBinaryFileWithPicker(
+    async () => {
+      const doc = await buildPdfDocument(state, summary, options);
+      return doc.output('blob');
+    },
+    buildExportFilename(state, 'pdf'),
+    'pdf',
+  );
 }

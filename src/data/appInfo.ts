@@ -1,6 +1,6 @@
 export const APP_INFO = {
   name: 'HeadFlow',
-  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.0.0',
+  version: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '1.1.0',
   tagline: 'Open-source pump head calculator app',
   author: 'Eng. Omar Ayyash',
   copyrightHolder: 'Omar Ayyash',

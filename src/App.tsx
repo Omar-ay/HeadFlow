@@ -42,11 +42,12 @@ import {
   getItemColorTokens,
   normalizePipeMaterialId,
 } from './data';
+import { isTauri } from '@tauri-apps/api/core';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import {
   ProjectProvider,
   ShortcutsProvider,
   applyThemeToDocument,
-  downloadProjectJson,
   findNearestPipeContext,
   getSubtreeIds,
   parseProjectJson,
@@ -69,6 +70,7 @@ import {
   ProjectInfoModal,
   PwaUpdateBanner,
   SettingsModal,
+  UnsavedChangesModal,
   WorkspaceToolbar,
   usePwaInstall,
 } from './components/layout';
@@ -100,6 +102,12 @@ interface ToastMessage {
 }
 
 type ItemColorKind = 'pipe' | 'fitting' | 'equipment';
+
+type PendingLeaveAction =
+  | { kind: 'NEW_PROJECT' }
+  | { kind: 'OPEN_PROJECT' }
+  | { kind: 'LOAD_SAMPLE'; sample: SampleProjectSpec }
+  | { kind: 'CLOSE_WINDOW' };
 
 function cloneWorkspaceItem(item: WorkspaceItem): WorkspaceItem {
   if (item.kind === 'FITTING') {
@@ -134,12 +142,23 @@ function CalculatorWorkspace() {
     duplicateItemAndFocus,
     deleteItemAndFocus,
     toggleTheme,
+    isDirty,
+    autosavePrefs,
+    setAutosavePrefs,
+    saveProject,
+    saveProjectAs,
+    openProjectFile,
+    loadExternalProject,
+    startNewProjectClean,
   } = useProject();
   const { setHandlers, isRecording } = useShortcuts();
 
   const rowRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const pendingScrollTargetRef = useRef<{ itemId?: string; bottom?: boolean } | null>(null);
   const colorPickerRef = useRef<HTMLDivElement | null>(null);
+  const fallbackFileInputRef = useRef<HTMLInputElement | null>(null);
+  const isDirtyRef = useRef<boolean>(isDirty);
+  isDirtyRef.current = isDirty;
 
   // Multi-select & Clipboard states
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
@@ -227,6 +246,8 @@ function CalculatorWorkspace() {
   const [aboutOpen, setAboutOpen] = useState(false);
   const [projectInfoOpen, setProjectInfoOpen] = useState(false);
   const [pdfModalOpen, setPdfModalOpen] = useState(false);
+  const [pendingLeaveAction, setPendingLeaveAction] = useState<PendingLeaveAction | null>(null);
+  const [isResolvingUnsaved, setIsResolvingUnsaved] = useState(false);
   const [pdfOptions, setPdfOptions] = useState<PdfExportOptions>(() => ({
     ...DEFAULT_PDF_EXPORT_OPTIONS,
   }));
@@ -249,6 +270,7 @@ function CalculatorWorkspace() {
       aboutOpen ||
       projectInfoOpen ||
       pdfModalOpen ||
+      pendingLeaveAction ||
       standardsDrawer.isOpen,
   );
 
@@ -768,11 +790,75 @@ function CalculatorWorkspace() {
     pushToast('info', `Deleted ${count} ${count === 1 ? 'item' : 'items'}`);
   }, [selectedIdsInOrder, dispatch, pushToast]);
 
+  // Guard Tauri window close and browser unload when project has unsaved changes
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isTauri()) return;
+    let active = true;
+    let unlisten: (() => void) | undefined;
+
+    void getCurrentWindow()
+      .onCloseRequested((event) => {
+        if (isDirtyRef.current) {
+          event.preventDefault();
+          setPendingLeaveAction({ kind: 'CLOSE_WINDOW' });
+        }
+      })
+      .then((fn) => {
+        if (active) {
+          unlisten = fn;
+        } else {
+          fn();
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+  }, [isDirty]);
+
   // Project & File Actions
-  const handleSaveJson = useCallback(() => {
-    const filename = downloadProjectJson(state);
-    pushToast('success', `Saved ${filename}`);
-  }, [state, pushToast]);
+  const handleSaveProject = useCallback(async () => {
+    const res = await saveProject();
+    if (res.cancelled) return;
+    if (!res.saved) {
+      pushToast('error', res.error ?? 'Failed to save project file.');
+      return;
+    }
+    pushToast('success', res.filename ? `Saved ${res.filename}` : 'Saved project file');
+  }, [saveProject, pushToast]);
+
+  const handleSaveProjectAs = useCallback(async () => {
+    const res = await saveProjectAs();
+    if (res.cancelled) return;
+    if (!res.saved) {
+      pushToast('error', res.error ?? 'Failed to save project file.');
+      return;
+    }
+    pushToast('success', res.filename ? `Saved ${res.filename}` : 'Saved project file');
+  }, [saveProjectAs, pushToast]);
+
+  const handleToggleAutosave = useCallback(() => {
+    const nextEnabled = !autosavePrefs.enabled;
+    setAutosavePrefs((prev) => ({ ...prev, enabled: nextEnabled }));
+    pushToast(
+      'info',
+      nextEnabled
+        ? `Autosave turned On (every ${autosavePrefs.intervalMinutes} min)`
+        : 'Autosave turned Off',
+    );
+  }, [autosavePrefs.enabled, autosavePrefs.intervalMinutes, setAutosavePrefs, pushToast]);
 
   const handleLoadJsonFile = useCallback(
     (file: File) => {
@@ -784,8 +870,7 @@ function CalculatorWorkspace() {
           pushToast('error', parsed.error);
           return;
         }
-        dispatch({ type: 'LOAD_PROJECT', project: parsed.state });
-        setActiveItemId(parsed.state.items[0]?.id ?? null);
+        loadExternalProject(parsed.state, null);
         setSelectedIds([]);
         setLinkPickerActive(false);
         lastSelectedAnchorIdRef.current = null;
@@ -794,15 +879,95 @@ function CalculatorWorkspace() {
       reader.onerror = () => pushToast('error', 'Failed to read project file.');
       reader.readAsText(file);
     },
-    [dispatch, setActiveItemId, pushToast],
+    [loadExternalProject, pushToast],
   );
+
+  const executeOpenProject = useCallback(async (fromUnsavedSave = false) => {
+    const canUseNativeOrFsPicker =
+      (typeof window !== 'undefined' && isTauri()) ||
+      (typeof window !== 'undefined' &&
+        typeof (window as Window & { showOpenFilePicker?: unknown }).showOpenFilePicker ===
+          'function');
+
+    if (!canUseNativeOrFsPicker) {
+      if (fromUnsavedSave) {
+        pushToast('info', 'Project saved. Click File -> Open Project to select your file.');
+        return;
+      }
+      fallbackFileInputRef.current?.click();
+      return;
+    }
+
+    const res = await openProjectFile();
+    if (res.status === 'cancelled') return;
+    if (res.status === 'fallback') {
+      if (fromUnsavedSave) {
+        pushToast('info', 'Project saved. Click File -> Open Project to select your file.');
+        return;
+      }
+      fallbackFileInputRef.current?.click();
+      return;
+    }
+    if (res.status === 'error') {
+      const msg = res.error ?? '';
+      if (
+        fromUnsavedSave &&
+        (msg.toLowerCase().includes('activation') ||
+          msg.toLowerCase().includes('gesture') ||
+          msg.toLowerCase().includes('security'))
+      ) {
+        pushToast('info', 'Project saved. Click File -> Open Project to select your file.');
+        return;
+      }
+      pushToast('error', msg || 'Failed to open project file.');
+      return;
+    }
+
+    setSelectedIds([]);
+    setLinkPickerActive(false);
+    lastSelectedAnchorIdRef.current = null;
+    pushToast('success', `Loaded "${res.projectName || 'Untitled Project'}"`);
+  }, [openProjectFile, pushToast]);
+
+  const executeLoadSample = useCallback(
+    (sample: SampleProjectSpec) => {
+      loadExternalProject(sample.project, null);
+      setSelectedIds([]);
+      setLinkPickerActive(false);
+      lastSelectedAnchorIdRef.current = null;
+      pushToast('info', `Loaded ${sample.shortName}`);
+    },
+    [loadExternalProject, pushToast],
+  );
+
+  const executeNewProject = useCallback(() => {
+    startNewProjectClean();
+    setSelectedIds([]);
+    setLinkPickerActive(false);
+    lastSelectedAnchorIdRef.current = null;
+    pushToast('info', 'Started new project');
+  }, [startNewProjectClean, pushToast]);
+
+  const handleOpenProject = useCallback(() => {
+    if (isDirtyRef.current) {
+      setPendingLeaveAction({ kind: 'OPEN_PROJECT' });
+      return;
+    }
+    void executeOpenProject();
+  }, [executeOpenProject]);
 
   const handleExportExcel = useCallback(async () => {
     if (isExportingExcel) return;
     setIsExportingExcel(true);
     try {
-      await exportProjectToExcel(state, summary);
-      pushToast('success', 'Exported Excel workbook (.xlsx)');
+      const res = await exportProjectToExcel(state, summary);
+      if (res.cancelled) return;
+      if (res.saved) {
+        pushToast(
+          'success',
+          res.filename ? `Exported ${res.filename}` : 'Exported Excel workbook (.xlsx)',
+        );
+      }
     } catch (err) {
       pushToast(
         'error',
@@ -818,9 +983,15 @@ function CalculatorWorkspace() {
       if (isExportingPdf) return;
       setIsExportingPdf(true);
       try {
-        await exportProjectToPdf(state, summary, options);
-        setPdfModalOpen(false);
-        pushToast('success', 'Exported PDF report (.pdf)');
+        const res = await exportProjectToPdf(state, summary, options);
+        if (res.cancelled) return;
+        if (res.saved) {
+          setPdfModalOpen(false);
+          pushToast(
+            'success',
+            res.filename ? `Exported ${res.filename}` : 'Exported PDF report (.pdf)',
+          );
+        }
       } catch (err) {
         pushToast(
           'error',
@@ -835,23 +1006,90 @@ function CalculatorWorkspace() {
 
   const handleLoadSample = useCallback(
     (sample: SampleProjectSpec) => {
-      dispatch({ type: 'LOAD_PROJECT', project: sample.project });
-      setActiveItemId(sample.project.items[0]?.id ?? null);
-      setSelectedIds([]);
-      setLinkPickerActive(false);
-      lastSelectedAnchorIdRef.current = null;
-      pushToast('info', `Loaded ${sample.shortName}`);
+      if (isDirtyRef.current) {
+        setPendingLeaveAction({ kind: 'LOAD_SAMPLE', sample });
+        return;
+      }
+      executeLoadSample(sample);
     },
-    [dispatch, setActiveItemId, pushToast],
+    [executeLoadSample],
   );
 
   const handleNewProject = useCallback(() => {
-    dispatch({ type: 'RESET_PROJECT' });
-    setSelectedIds([]);
-    setLinkPickerActive(false);
-    lastSelectedAnchorIdRef.current = null;
-    pushToast('info', 'Started new project');
-  }, [dispatch, pushToast]);
+    if (isDirtyRef.current) {
+      setPendingLeaveAction({ kind: 'NEW_PROJECT' });
+      return;
+    }
+    executeNewProject();
+  }, [executeNewProject]);
+
+  const handleRequestCloseWindow = useCallback(() => {
+    if (isDirtyRef.current) {
+      setPendingLeaveAction({ kind: 'CLOSE_WINDOW' });
+      return;
+    }
+    if (typeof window !== 'undefined' && isTauri()) {
+      void getCurrentWindow().close().catch(() => {});
+    }
+  }, []);
+
+  const executePendingLeaveAction = useCallback(
+    async (action: PendingLeaveAction, afterSave = false) => {
+      setPendingLeaveAction(null);
+      switch (action.kind) {
+        case 'NEW_PROJECT':
+          executeNewProject();
+          break;
+        case 'LOAD_SAMPLE':
+          executeLoadSample(action.sample);
+          break;
+        case 'OPEN_PROJECT':
+          await executeOpenProject(afterSave);
+          break;
+        case 'CLOSE_WINDOW':
+          if (typeof window !== 'undefined' && isTauri()) {
+            await getCurrentWindow().destroy().catch(() => {});
+          }
+          break;
+      }
+    },
+    [executeNewProject, executeLoadSample, executeOpenProject],
+  );
+
+  const handleUnsavedSaveAndContinue = useCallback(async () => {
+    if (!pendingLeaveAction || isResolvingUnsaved) return;
+    setIsResolvingUnsaved(true);
+    try {
+      const res = await saveProject();
+      if (res.cancelled) {
+        return;
+      }
+      if (!res.saved) {
+        pushToast('error', res.error ?? 'Failed to save project file.');
+        return;
+      }
+      pushToast('success', res.filename ? `Saved ${res.filename}` : 'Saved project file');
+      await executePendingLeaveAction(pendingLeaveAction, true);
+    } finally {
+      setIsResolvingUnsaved(false);
+    }
+  }, [
+    pendingLeaveAction,
+    isResolvingUnsaved,
+    saveProject,
+    pushToast,
+    executePendingLeaveAction,
+  ]);
+
+  const handleUnsavedDontSave = useCallback(() => {
+    if (!pendingLeaveAction || isResolvingUnsaved) return;
+    void executePendingLeaveAction(pendingLeaveAction);
+  }, [pendingLeaveAction, isResolvingUnsaved, executePendingLeaveAction]);
+
+  const handleUnsavedCancel = useCallback(() => {
+    if (isResolvingUnsaved) return;
+    setPendingLeaveAction(null);
+  }, [isResolvingUnsaved]);
 
   // Add Handlers (insert right after selected item when selected, else append to bottom)
   const handleAddPipe = useCallback(() => {
@@ -1039,7 +1277,9 @@ function CalculatorWorkspace() {
       openSettings: () => {
         setSettingsOpen((prev) => !prev);
       },
-      saveJson: handleSaveJson,
+      saveJson: () => {
+        void handleSaveProject();
+      },
       exportExcel: () => {
         void handleExportExcel();
       },
@@ -1063,7 +1303,7 @@ function CalculatorWorkspace() {
     state.siPressureUnit,
     toggleTheme,
     pushToast,
-    handleSaveJson,
+    handleSaveProject,
     handleExportExcel,
   ]);
 
@@ -1092,8 +1332,12 @@ function CalculatorWorkspace() {
         <MenuBar
           onNewProject={handleNewProject}
           onLoadSample={handleLoadSample}
+          onOpenProject={handleOpenProject}
           onLoadJsonFile={handleLoadJsonFile}
-          onSaveJson={handleSaveJson}
+          onSaveProject={() => void handleSaveProject()}
+          onSaveProjectAs={() => void handleSaveProjectAs()}
+          onToggleAutosave={handleToggleAutosave}
+          fileInputRef={fallbackFileInputRef}
           onExportExcel={() => void handleExportExcel()}
           onExportPdf={() => setPdfModalOpen(true)}
           isExportingExcel={isExportingExcel}
@@ -1104,6 +1348,7 @@ function CalculatorWorkspace() {
           }
           onOpenSettings={() => setSettingsOpen(true)}
           onOpenAbout={() => setAboutOpen(true)}
+          onRequestClose={handleRequestCloseWindow}
           onUndo={handleUndoWithToast}
           onRedo={handleRedoWithToast}
           onUndoSteps={handleUndoStepsWithToast}
@@ -1832,6 +2077,34 @@ function CalculatorWorkspace() {
         highlightRefId={standardsDrawer.refId}
         activeReferenceIds={summary.activeReferenceIds}
         unitSystem={state.unitSystem}
+        kvCatalog={state.kvCatalog}
+      />
+
+      <UnsavedChangesModal
+        isOpen={Boolean(pendingLeaveAction)}
+        projectName={state.metadata.projectName}
+        actionDescription={
+          pendingLeaveAction?.kind === 'NEW_PROJECT'
+            ? 'starting a new project'
+            : pendingLeaveAction?.kind === 'OPEN_PROJECT'
+              ? 'opening another project'
+              : pendingLeaveAction?.kind === 'LOAD_SAMPLE'
+                ? 'loading an example project'
+                : 'closing HeadFlow'
+        }
+        saveLabel={
+          pendingLeaveAction?.kind === 'NEW_PROJECT'
+            ? 'Save & New Project'
+            : pendingLeaveAction?.kind === 'OPEN_PROJECT'
+              ? 'Save & Open'
+              : pendingLeaveAction?.kind === 'LOAD_SAMPLE'
+                ? 'Save & Load Example'
+                : 'Save & Close'
+        }
+        isBusy={isResolvingUnsaved}
+        onSaveAndContinue={() => void handleUnsavedSaveAndContinue()}
+        onDontSave={handleUnsavedDontSave}
+        onCancel={handleUnsavedCancel}
       />
 
       {/* Floating Drag Preview Badge */}

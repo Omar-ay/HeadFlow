@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type RefObject,
+} from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -11,6 +17,7 @@ import {
   Loader2,
   Redo2,
   Save,
+  SaveAll,
   Sparkles,
   Undo2,
 } from 'lucide-react';
@@ -23,8 +30,12 @@ import { WindowControls, useDesktopWindow } from './WindowControls';
 export interface MenuBarProps {
   onNewProject: () => void;
   onLoadSample: (sample: SampleProjectSpec) => void;
+  onOpenProject: () => void;
   onLoadJsonFile: (file: File) => void;
-  onSaveJson: () => void;
+  onSaveProject: () => void;
+  onSaveProjectAs: () => void;
+  onToggleAutosave?: () => void;
+  fileInputRef?: RefObject<HTMLInputElement | null>;
   onExportExcel: () => void;
   onExportPdf: () => void;
   isExportingExcel: boolean;
@@ -33,6 +44,7 @@ export interface MenuBarProps {
   onOpenReferences: () => void;
   onOpenSettings: () => void;
   onOpenAbout: () => void;
+  onRequestClose?: () => void;
   onUndo?: () => void;
   onRedo?: () => void;
   onUndoSteps?: (steps: number) => void;
@@ -44,8 +56,12 @@ export interface MenuBarProps {
 export function MenuBar({
   onNewProject,
   onLoadSample,
+  onOpenProject,
   onLoadJsonFile,
-  onSaveJson,
+  onSaveProject,
+  onSaveProjectAs,
+  onToggleAutosave,
+  fileInputRef: externalFileInputRef,
   onExportExcel,
   onExportPdf,
   isExportingExcel,
@@ -54,6 +70,7 @@ export function MenuBar({
   onOpenReferences,
   onOpenSettings,
   onOpenAbout,
+  onRequestClose,
   onUndo,
   onRedo,
   onUndoSteps,
@@ -74,6 +91,10 @@ export function MenuBar({
     redoHistory,
     lastUndoLabel,
     lastRedoLabel,
+    isDirty,
+    savedFileName,
+    autosavePrefs,
+    setAutosavePrefs,
   } = useProject();
   const { config, isMac } = useShortcuts();
   const { isDesktop, isMaximized, minimize, toggleMaximize, close, startDragging } =
@@ -85,7 +106,8 @@ export function MenuBar({
   const [hoveredUndoIdx, setHoveredUndoIdx] = useState<number | null>(null);
   const fileMenuRef = useRef<HTMLDivElement | null>(null);
   const historyMenuRef = useRef<HTMLDivElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const internalFileInputRef = useRef<HTMLInputElement | null>(null);
+  const resolvedFileInputRef = externalFileInputRef ?? internalFileInputRef;
 
   const syncHistoryMenuAlignment = () => {
     const el = historyMenuRef.current;
@@ -362,12 +384,12 @@ export function MenuBar({
                   role="menuitem"
                   onClick={() => {
                     closeFileMenu();
-                    fileInputRef.current?.click();
+                    onOpenProject();
                   }}
                   className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-[var(--color-foreground)] transition hover:bg-[var(--color-foreground)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] cursor-pointer"
                 >
                   <FolderOpen className="h-3.5 w-3.5 text-[var(--color-muted)]" />
-                  <span className="flex-1">Open Project (.json)</span>
+                  <span className="flex-1">Open Project...</span>
                 </button>
 
                 <button
@@ -375,14 +397,86 @@ export function MenuBar({
                   role="menuitem"
                   onClick={() => {
                     closeFileMenu();
-                    onSaveJson();
+                    onSaveProject();
                   }}
                   className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-[var(--color-foreground)] transition hover:bg-[var(--color-foreground)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] cursor-pointer"
                 >
-                  <Save className="h-3.5 w-3.5 text-[var(--color-muted)]" />
-                  <span className="flex-1">Save As (.json)</span>
+                  <Save className="h-3.5 w-3.5 shrink-0 text-[var(--color-muted)]" />
+                  <span className="min-w-0 flex-1">
+                    <span className="flex items-center gap-1.5">
+                      <span>Save</span>
+                      {isDirty && (
+                        <span
+                          aria-label="Unsaved changes"
+                          title="Unsaved changes"
+                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                        />
+                      )}
+                    </span>
+                    {savedFileName && (
+                      <span className="block truncate text-[10px] font-normal text-[var(--color-muted)]">
+                        {savedFileName}
+                      </span>
+                    )}
+                  </span>
                   <KeyCap binding={config.bindings.saveJson} isMac={isMac} />
                 </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    closeFileMenu();
+                    onSaveProjectAs();
+                  }}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-1.5 text-left text-xs font-medium text-[var(--color-foreground)] transition hover:bg-[var(--color-foreground)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] cursor-pointer"
+                >
+                  <SaveAll className="h-3.5 w-3.5 text-[var(--color-muted)]" />
+                  <span className="flex-1">Save As (.headflow)</span>
+                </button>
+
+                <div className="my-1.5 h-px bg-[var(--color-border)]" />
+
+                <div className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs font-medium text-[var(--color-foreground)]">
+                  <span className="flex items-center gap-2">
+                    <span>Autosave</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${
+                        autosavePrefs.enabled
+                          ? 'border border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300'
+                          : 'border border-[var(--color-border)] bg-[var(--color-surface-elevated)] text-[var(--color-muted)]'
+                      }`}
+                    >
+                      {autosavePrefs.enabled ? 'On' : 'Off'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autosavePrefs.enabled}
+                    aria-label="Toggle Autosave"
+                    onClick={() => {
+                      if (onToggleAutosave) {
+                        onToggleAutosave();
+                      } else {
+                        setAutosavePrefs((prev) => ({ ...prev, enabled: !prev.enabled }));
+                      }
+                    }}
+                    className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-ring)] ${
+                      autosavePrefs.enabled
+                        ? 'bg-[var(--accent-primary)]'
+                        : 'bg-[color-mix(in_srgb,var(--color-foreground)_20%,transparent)]'
+                    }`}
+                  >
+                    <span
+                      className={`inline-block h-3.5 w-3.5 transform rounded-full shadow-xs transition ${
+                        autosavePrefs.enabled
+                          ? 'translate-x-4.5 bg-[var(--accent-on-primary)]'
+                          : 'translate-x-0.5 bg-white'
+                      }`}
+                    />
+                  </button>
+                </div>
 
                 <div className="my-1.5 h-px bg-[var(--color-border)]" />
 
@@ -442,9 +536,9 @@ export function MenuBar({
             )}
 
             <input
-              ref={fileInputRef}
+              ref={resolvedFileInputRef}
               type="file"
-              accept=".json,.headflow.json,.chwp.json,application/json"
+              accept=".headflow,.headflow.json,.json,application/json"
               className="hidden"
               onChange={(event) => {
                 const file = event.target.files?.[0];
@@ -662,7 +756,22 @@ export function MenuBar({
               <span className="hidden sm:inline">Install App</span>
             </button>
           )}
-          <div className={`min-w-0 max-w-xs flex-1 sm:max-w-sm ${isDesktop ? 'hidden md:block' : ''}`}>
+          <div
+            className={`min-w-0 max-w-xs flex-1 items-center justify-end gap-1.5 sm:max-w-sm ${
+              isDesktop ? 'hidden md:flex' : 'flex'
+            }`}
+          >
+            {isDirty && (
+              <span
+                aria-label="Unsaved changes"
+                title={
+                  savedFileName
+                    ? `Unsaved changes (${savedFileName})`
+                    : 'Unsaved changes'
+                }
+                className="h-2 w-2 shrink-0 rounded-full bg-amber-400 shadow-[0_0_6px_rgba(251,191,36,0.75)]"
+              />
+            )}
             <input
               type="text"
               value={state.metadata.projectName}
@@ -671,7 +780,7 @@ export function MenuBar({
               }
               aria-label="Project Name"
               placeholder="Untitled Project"
-              className="w-full select-text truncate rounded-xl border border-transparent bg-transparent px-3 py-1 text-right text-xs font-semibold tracking-[-0.01em] text-[var(--header-fg)] placeholder:text-[var(--header-muted)] transition hover:border-[var(--header-border)] hover:bg-[var(--header-pill-bg)] focus:border-[var(--header-fg)]/60 focus:bg-[var(--header-pill-active-bg)] focus:text-left focus:text-[var(--header-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--header-fg)]/30"
+              className="min-w-0 w-full select-text truncate rounded-xl border border-transparent bg-transparent px-3 py-1 text-right text-xs font-semibold tracking-[-0.01em] text-[var(--header-fg)] placeholder:text-[var(--header-muted)] transition hover:border-[var(--header-border)] hover:bg-[var(--header-pill-bg)] focus:border-[var(--header-fg)]/60 focus:bg-[var(--header-pill-active-bg)] focus:text-left focus:text-[var(--header-fg)] focus:outline-none focus:ring-2 focus:ring-[var(--header-fg)]/30"
             />
           </div>
         </div>
@@ -683,6 +792,7 @@ export function MenuBar({
           onMinimize={minimize}
           onToggleMaximize={toggleMaximize}
           onClose={close}
+          onRequestClose={onRequestClose}
         />
       )}
     </header>

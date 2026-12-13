@@ -36,6 +36,7 @@ export function createDefaultProject(): ProjectState {
     defaultMaterialId: 'CS_SEAMLESS_A106_SCH40',
     itemColors: { ...DEFAULT_ITEM_COLORS },
     linkParentChildQuantity: false,
+    kvCatalog: { preset: 'CRANE', overrides: {} },
     pumpSettings: {
       safetyFactorPct: 10,
       pumpEfficiencyPct: 75,
@@ -100,6 +101,7 @@ export const SAMPLE_PROJECTS: readonly SampleProjectSpec[] = [
       defaultMaterialId: 'CS_SEAMLESS_A106_SCH40',
       itemColors: { ...DEFAULT_ITEM_COLORS },
       linkParentChildQuantity: false,
+      kvCatalog: { preset: 'MAPLEF', overrides: {} },
       pumpSettings: {
         safetyFactorPct: 10,
         pumpEfficiencyPct: 75,
@@ -249,6 +251,7 @@ export const SAMPLE_PROJECTS: readonly SampleProjectSpec[] = [
       defaultMaterialId: 'CS_SEAMLESS_A106_SCH40',
       itemColors: { ...DEFAULT_ITEM_COLORS },
       linkParentChildQuantity: false,
+      kvCatalog: { preset: 'MAPLEF', overrides: {} },
       pumpSettings: {
         safetyFactorPct: 10,
         pumpEfficiencyPct: 78,
@@ -428,6 +431,7 @@ export const SAMPLE_PROJECTS: readonly SampleProjectSpec[] = [
       defaultMaterialId: 'CS_SEAMLESS_A106_SCH40',
       itemColors: { ...DEFAULT_ITEM_COLORS },
       linkParentChildQuantity: false,
+      kvCatalog: { preset: 'MAPLEF', overrides: {} },
       pumpSettings: {
         safetyFactorPct: 10,
         pumpEfficiencyPct: 82,
@@ -594,6 +598,7 @@ export const SAMPLE_PROJECTS: readonly SampleProjectSpec[] = [
       defaultMaterialId: 'SS_304_316_SCH40S',
       itemColors: { ...DEFAULT_ITEM_COLORS },
       linkParentChildQuantity: false,
+      kvCatalog: { preset: 'MAPLEF', overrides: {} },
       pumpSettings: {
         safetyFactorPct: 10,
         pumpEfficiencyPct: 65,
@@ -680,6 +685,7 @@ export const SAMPLE_PROJECTS: readonly SampleProjectSpec[] = [
       defaultMaterialId: 'CS_SEAMLESS_A106_SCH40',
       itemColors: { ...DEFAULT_ITEM_COLORS },
       linkParentChildQuantity: false,
+      kvCatalog: { preset: 'MAPLEF', overrides: {} },
       pumpSettings: {
         safetyFactorPct: 10,
         pumpEfficiencyPct: 78,

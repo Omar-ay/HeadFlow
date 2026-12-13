@@ -32,16 +32,17 @@ import type {
   WorkspaceFittingResult,
 } from '../../types';
 import {
-  BUTTERFLY_OPENING_ANGLES,
   FITTINGS_CATALOG_MAP,
   REDUCER_ENLARGER_THETA_CHIPS_DEG,
   ROUNDED_ENTRANCE_K_TABLE,
   formatPipeSizeLabel,
+  getAvailableButterflyAngles,
   getAvailableSizesForMaterial,
   getButterflyValveKv,
   getDefaultFittingValveKv,
   getItemColorTokens,
 } from '../../data';
+import { useProject } from '../../state';
 import {
   flowFromDisplay,
   flowToDisplay,
@@ -157,13 +158,26 @@ export function FittingItemRow({
   const dpDisplay = pressureToDisplay(previewDpPa, unitSystem, siPressureUnit);
   const headDisplay = headToDisplay(previewHeadM, unitSystem);
   const hasKOverride = item.kOverride !== null && item.kOverride !== undefined;
+  const { state } = useProject();
+  const kvCatalog = state.kvCatalog;
   const activeLossMode: FittingLossMode = result.resolvedLossMode;
-  const butterflyAngle = (item.geometry.butterflyAngleDeg ?? 90) as ButterflyOpeningAngle;
+  const availableButterflyAngles = useMemo(
+    () =>
+      item.type === 'VALVE_BUTTERFLY'
+        ? getAvailableButterflyAngles(kvCatalog, result.resolvedNps)
+        : [90 as ButterflyOpeningAngle],
+    [item.type, kvCatalog, result.resolvedNps],
+  );
+  const rawButterflyAngle = (item.geometry.butterflyAngleDeg ?? 90) as ButterflyOpeningAngle;
+  const butterflyAngle = availableButterflyAngles.includes(rawButterflyAngle)
+    ? rawButterflyAngle
+    : (90 as ButterflyOpeningAngle);
   const autoKvForSize = getDefaultFittingValveKv(
     item.type,
     result.resolvedNps,
     item.geometry.liftCheckStyle,
     butterflyAngle,
+    kvCatalog,
   );
   const hasManualKv =
     item.kvOverride !== null && item.kvOverride !== undefined && item.kvOverride > 0;
@@ -411,7 +425,7 @@ export function FittingItemRow({
 
             {activeLossMode === 'KV' && (
               <div className="flex items-center gap-1 shrink-0">
-                {item.type === 'VALVE_BUTTERFLY' && (
+                {item.type === 'VALVE_BUTTERFLY' && availableButterflyAngles.length > 1 && (
                   <select
                     value={butterflyAngle}
                     onChange={(e) =>
@@ -426,7 +440,7 @@ export function FittingItemRow({
                     title="Butterfly opening angle (90 deg = full open)"
                     className="eng-num rounded-lg border border-slate-300/90 dark:border-white/[0.14] bg-white/95 dark:bg-[var(--color-input-bg)] px-1 py-1 text-[11px] font-semibold text-[var(--color-foreground)] focus:border-[var(--accent-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-ring)] cursor-pointer"
                   >
-                    {BUTTERFLY_OPENING_ANGLES.map((ang) => (
+                    {availableButterflyAngles.map((ang) => (
                       <option
                         key={ang}
                         value={ang}
@@ -918,39 +932,47 @@ export function FittingItemRow({
                   </div>
                 )}
 
-                {/* Butterfly Disc Opening Angle (90 deg default full open, 10..80 deg throttled) */}
+                {/* Butterfly Disc Opening Angle */}
                 {catalogEntry.supportsButterflyAngle && (
                   <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)]/80 p-2.5">
                     <div className="mb-1.5 flex items-center justify-between text-xs">
                       <span className="text-[11px] font-semibold text-[var(--color-foreground)]/85">
-                        Opening Angle (90° = Full Open)
+                        {availableButterflyAngles.length > 1
+                          ? 'Opening Angle (90° = Full Open)'
+                          : 'Opening Angle'}
                       </span>
                       <span className="eng-num text-[11px] font-semibold text-[var(--accent-primary)]">
-                        {getButterflyValveKv(result.resolvedNps, butterflyAngle) !== undefined
-                          ? `Kv = ${getButterflyValveKv(result.resolvedNps, butterflyAngle)}`
+                        {getButterflyValveKv(result.resolvedNps, butterflyAngle, kvCatalog) !== undefined
+                          ? `Kv = ${getButterflyValveKv(result.resolvedNps, butterflyAngle, kvCatalog)}`
                           : 'Small pipe fallback'}
                       </span>
                     </div>
-                    <div className="flex flex-wrap gap-1">
-                      {BUTTERFLY_OPENING_ANGLES.map((ang) => (
-                        <button
-                          key={ang}
-                          type="button"
-                          onClick={() =>
-                            onUpdate({
-                              geometry: { ...item.geometry, butterflyAngleDeg: ang },
-                            })
-                          }
-                          className={`rounded-lg px-2 py-1 text-[11px] eng-num font-semibold border cursor-pointer ${
-                            butterflyAngle === ang
-                              ? `${color.swatchBg} ${solidBtnText} border-transparent shadow-xs`
-                              : 'bg-[var(--color-input-bg)] text-[var(--color-foreground)]/90 border-[var(--color-border)]'
-                          }`}
-                        >
-                          {ang}°
-                        </button>
-                      ))}
-                    </div>
+                    {availableButterflyAngles.length > 1 ? (
+                      <div className="flex flex-wrap gap-1">
+                        {availableButterflyAngles.map((ang) => (
+                          <button
+                            key={ang}
+                            type="button"
+                            onClick={() =>
+                              onUpdate({
+                                geometry: { ...item.geometry, butterflyAngleDeg: ang },
+                              })
+                            }
+                            className={`rounded-lg px-2 py-1 text-[11px] eng-num font-semibold border cursor-pointer ${
+                              butterflyAngle === ang
+                                ? `${color.swatchBg} ${solidBtnText} border-transparent shadow-xs`
+                                : 'bg-[var(--color-input-bg)] text-[var(--color-foreground)]/90 border-[var(--color-border)]'
+                            }`}
+                          >
+                            {ang}°
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[var(--color-muted)]">
+                        90° (Full Open) only - selected manufacturer only publishes full-open Kv.
+                      </p>
+                    )}
                   </div>
                 )}
 

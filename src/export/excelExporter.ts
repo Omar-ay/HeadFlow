@@ -39,7 +39,8 @@ import type {
   WorkspaceSummaryResult,
 } from '../types';
 import { fitDimensionsInBox, parseLogoDataUrl } from '../lib/branding';
-import { buildExportFilename, triggerBlobDownload } from './download';
+import { saveBinaryFileWithPicker, type BinarySaveResult } from '../lib/fileSystem';
+import { buildExportFilename } from './download';
 import {
   buildItemDivisionMap,
   densityUnitLabel,
@@ -1882,16 +1883,22 @@ export async function buildExcelWorkbook(
 }
 
 /**
- * Generates the 4-sheet `.xlsx` workbook in memory and triggers a browser file download.
+ * Generates the 4-sheet `.xlsx` workbook lazily after acquiring a save destination
+ * via native Tauri save dialog, File System Access API, or browser download fallback.
  */
 export async function exportProjectToExcel(
   state: ProjectState,
   summary: WorkspaceSummaryResult,
-): Promise<void> {
-  const wb = await buildExcelWorkbook(state, summary);
-  const buffer = await wb.xlsx.writeBuffer();
-  const blob = new Blob([buffer], {
-    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-  });
-  triggerBlobDownload(blob, buildExportFilename(state, 'xlsx'));
+): Promise<BinarySaveResult> {
+  return saveBinaryFileWithPicker(
+    async () => {
+      const wb = await buildExcelWorkbook(state, summary);
+      const buffer = await wb.xlsx.writeBuffer();
+      return new Blob([buffer], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+    },
+    buildExportFilename(state, 'xlsx'),
+    'xlsx',
+  );
 }

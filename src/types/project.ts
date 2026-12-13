@@ -38,6 +38,136 @@ export const DEFAULT_ITEM_COLORS: ItemColorScheme = {
   equipment: 'teal',
 };
 
+export type PdfDivisionColumnKey =
+  | 'division'
+  | 'items'
+  | 'pipeDp'
+  | 'fittingsDp'
+  | 'equipmentDp'
+  | 'subtotalDp'
+  | 'subtotalHead'
+  | 'sharePct';
+
+export type PdfPipeColumnKey =
+  | 'division'
+  | 'ref'
+  | 'name'
+  | 'qty'
+  | 'material'
+  | 'pipeSize'
+  | 'id'
+  | 'flow'
+  | 'length'
+  | 'velocity'
+  | 'reRegime'
+  | 'darcyF'
+  | 'frictionRate'
+  | 'unitDp'
+  | 'totalDp'
+  | 'totalHead'
+  | 'ashrae';
+
+export type PdfFittingColumnKey =
+  | 'division'
+  | 'ref'
+  | 'name'
+  | 'linkedPipe'
+  | 'type'
+  | 'connection'
+  | 'geometry'
+  | 'pipeSize'
+  | 'qty'
+  | 'unitK'
+  | 'totalK'
+  | 'unitDp'
+  | 'totalDp'
+  | 'totalHead'
+  | 'stdRef';
+
+export type PdfEquipmentColumnKey =
+  | 'division'
+  | 'ref'
+  | 'name'
+  | 'linkedPipe'
+  | 'category'
+  | 'modeInput'
+  | 'flow'
+  | 'qty'
+  | 'unitDp'
+  | 'totalDp'
+  | 'totalHead'
+  | 'notes';
+
+export interface PdfScheduleColumns {
+  divisions: Record<PdfDivisionColumnKey, boolean>;
+  pipes: Record<PdfPipeColumnKey, boolean>;
+  fittings: Record<PdfFittingColumnKey, boolean>;
+  equipment: Record<PdfEquipmentColumnKey, boolean>;
+}
+
+export const DEFAULT_PDF_SCHEDULE_COLUMNS: PdfScheduleColumns = {
+  divisions: {
+    division: true,
+    items: true,
+    pipeDp: true,
+    fittingsDp: true,
+    equipmentDp: true,
+    subtotalDp: true,
+    subtotalHead: true,
+    sharePct: true,
+  },
+  pipes: {
+    division: true,
+    ref: true,
+    name: true,
+    qty: true,
+    material: true,
+    pipeSize: true,
+    id: true,
+    flow: true,
+    length: true,
+    velocity: true,
+    reRegime: true,
+    darcyF: true,
+    frictionRate: true,
+    unitDp: true,
+    totalDp: true,
+    totalHead: true,
+    ashrae: true,
+  },
+  fittings: {
+    division: true,
+    ref: true,
+    name: true,
+    linkedPipe: true,
+    type: true,
+    connection: true,
+    geometry: true,
+    pipeSize: true,
+    qty: true,
+    unitK: true,
+    totalK: true,
+    unitDp: true,
+    totalDp: true,
+    totalHead: true,
+    stdRef: true,
+  },
+  equipment: {
+    division: true,
+    ref: true,
+    name: true,
+    linkedPipe: true,
+    category: true,
+    modeInput: true,
+    flow: true,
+    qty: true,
+    unitDp: true,
+    totalDp: true,
+    totalHead: true,
+    notes: true,
+  },
+};
+
 export interface PdfExportOptions {
   includeCompanyBranding: boolean;
   includeExecutiveKpis: boolean;
@@ -50,6 +180,7 @@ export interface PdfExportOptions {
   includePower: boolean;
   includeTdhSummary: boolean;
   includeReferences: boolean;
+  scheduleColumns?: PdfScheduleColumns;
 }
 
 export const DEFAULT_PDF_EXPORT_OPTIONS: PdfExportOptions = {
@@ -64,6 +195,42 @@ export const DEFAULT_PDF_EXPORT_OPTIONS: PdfExportOptions = {
   includePower: true,
   includeTdhSummary: true,
   includeReferences: true,
+};
+
+export type KvManufacturerId =
+  | 'CRANE'
+  | 'MAPLEF'
+  | 'HERZ'
+  | 'DANFOSS'
+  | 'IMI_TA'
+  | 'OVENTROP'
+  | 'BRAY';
+
+export type KvValveCategory =
+  | 'VALVE_BALANCING_DRV'
+  | 'VALVE_BUTTERFLY'
+  | 'VALVE_BALL'
+  | 'VALVE_LIFT_CHECK'
+  | 'Y_STRAINER_K';
+
+export interface KvCatalogConfig {
+  preset: KvManufacturerId;
+  overrides?: Partial<Record<KvValveCategory, KvManufacturerId>>;
+}
+
+export const DEFAULT_KV_CATALOG_CONFIG: KvCatalogConfig = {
+  preset: 'CRANE',
+  overrides: {},
+};
+
+export interface AutosavePreferences {
+  enabled: boolean;
+  intervalMinutes: number;
+}
+
+export const DEFAULT_AUTOSAVE_PREFERENCES: AutosavePreferences = {
+  enabled: true,
+  intervalMinutes: 5,
 };
 
 export type PipeMaterialId =
@@ -459,6 +626,7 @@ export interface ProjectState {
   linkParentChildQuantity: boolean;
   /** When true, newly added normal pipes auto-size to active velocity and friction limits (default false). */
   autoSizeNewPipes?: boolean;
+  kvCatalog?: KvCatalogConfig;
   pumpSettings: PumpDesignSettings;
   items: WorkspaceItem[];
 }

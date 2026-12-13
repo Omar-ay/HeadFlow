@@ -11,7 +11,12 @@ import {
   pressureToDisplay,
   velocityToDisplay,
 } from '../../engine';
-import type { ProjectState, WorkspaceItem } from '../../types';
+import {
+  DEFAULT_PDF_SCHEDULE_COLUMNS,
+  type PdfScheduleColumns,
+  type ProjectState,
+  type WorkspaceItem,
+} from '../../types';
 import { buildExportFilename, sanitizeFilenamePart } from '../download';
 import { buildExcelWorkbook } from '../excelExporter';
 import {
@@ -19,7 +24,7 @@ import {
   formatMaterialShort,
   getHeadPerPressureDisplayFactor,
 } from '../formatters';
-import { buildPdfDocument } from '../pdfExporter';
+import { buildPdfDocument, mergeScheduleColumns } from '../pdfExporter';
 import {
   fitDimensionsInBox,
   MAX_COMPANY_LOGO_DATA_URL_LENGTH,
@@ -1008,8 +1013,117 @@ describe('Company Branding (Name & Logo) in Excel and PDF Exports', () => {
       new Uint8Array(unbrandedDoc.output('arraybuffer')),
     );
 
-    expect(unbrandedText).not.toContain('Apex MEP Engineering LLC');
+      expect(unbrandedText).not.toContain('Apex MEP Engineering LLC');
     expect(unbrandedText).not.toContain('Prepared By');
     expect(unbrandedRaw).not.toContain('/Subtype /Image');
   }, 20_000);
+
+  it(
+    'filters and rescales PDF schedule columns via PdfExportOptions.scheduleColumns across Divisions, Pipes, Fittings, and Equipment',
+    async () => {
+      const state = getV2MultiDivisionProject('SI');
+      const summary = calculateWorkspace(state);
+
+      // mergeScheduleColumns preserves unspecified defaults
+      const merged = mergeScheduleColumns({
+        pipes: { ...DEFAULT_PDF_SCHEDULE_COLUMNS.pipes, material: false, darcyF: false },
+      });
+      expect(merged.pipes.material).toBe(false);
+      expect(merged.pipes.darcyF).toBe(false);
+      expect(merged.pipes.name).toBe(true);
+      expect(merged.divisions.division).toBe(true);
+
+      const customColumns: PdfScheduleColumns = {
+        divisions: {
+          ...DEFAULT_PDF_SCHEDULE_COLUMNS.divisions,
+          items: false,
+          pipeDp: false,
+          fittingsDp: false,
+          equipmentDp: false,
+          sharePct: false,
+        },
+        pipes: {
+          ...DEFAULT_PDF_SCHEDULE_COLUMNS.pipes,
+          division: false,
+          ref: false,
+          material: false,
+          id: false,
+          reRegime: false,
+          darcyF: false,
+          unitDp: false,
+        },
+        fittings: {
+          ...DEFAULT_PDF_SCHEDULE_COLUMNS.fittings,
+          division: false,
+          linkedPipe: false,
+          connection: false,
+          geometry: false,
+          unitK: false,
+          totalK: false,
+          stdRef: false,
+        },
+        equipment: {
+          ...DEFAULT_PDF_SCHEDULE_COLUMNS.equipment,
+          division: false,
+          linkedPipe: false,
+          category: false,
+          modeInput: false,
+          unitDp: false,
+          notes: false,
+        },
+      };
+
+      const filteredDoc = await buildPdfDocument(state, summary, {
+        scheduleColumns: customColumns,
+      });
+      const filteredBytes = new Uint8Array(filteredDoc.output('arraybuffer'));
+      expect(filteredBytes.byteLength).toBeGreaterThan(4000);
+      expect(new TextDecoder('ascii').decode(filteredBytes.slice(0, 5))).toBe('%PDF-');
+
+      const filteredText = extractPdfText(filteredDoc);
+      // Kept headers remain present
+      expect(filteredText).toContain('Workspace Division (Section Divider)');
+      expect(filteredText).toContain('Pipe Name / Tag');
+      expect(filteredText).toContain('Fitting Name / Tag');
+      expect(filteredText).toContain('Equipment Name / Tag');
+      expect(filteredText).toContain('Total dP\n(kPa)');
+      // Disabled headers and column-only values are omitted from the tables
+      expect(filteredText).not.toContain('% of Net TDH');
+      expect(filteredText).not.toContain('Pipe dP (kPa)');
+      expect(filteredText).not.toContain('Darcy\nf');
+      expect(filteredText).not.toContain('Std Ref');
+      expect(filteredText).not.toContain('Notes / Equivalent Cv-Kv');
+      expect(filteredText).not.toContain('Mode & Input');
+      expect(filteredText).not.toContain('\u2014');
+
+      // Edge case: disabling every column in all 4 tables falls back cleanly to primary identifier column without throwing
+      const allFalseColumns: PdfScheduleColumns = {
+        divisions: Object.fromEntries(
+          Object.keys(DEFAULT_PDF_SCHEDULE_COLUMNS.divisions).map((k) => [k, false]),
+        ) as PdfScheduleColumns['divisions'],
+        pipes: Object.fromEntries(
+          Object.keys(DEFAULT_PDF_SCHEDULE_COLUMNS.pipes).map((k) => [k, false]),
+        ) as PdfScheduleColumns['pipes'],
+        fittings: Object.fromEntries(
+          Object.keys(DEFAULT_PDF_SCHEDULE_COLUMNS.fittings).map((k) => [k, false]),
+        ) as PdfScheduleColumns['fittings'],
+        equipment: Object.fromEntries(
+          Object.keys(DEFAULT_PDF_SCHEDULE_COLUMNS.equipment).map((k) => [k, false]),
+        ) as PdfScheduleColumns['equipment'],
+      };
+
+      const fallbackDoc = await buildPdfDocument(state, summary, {
+        scheduleColumns: allFalseColumns,
+      });
+      const fallbackBytes = new Uint8Array(fallbackDoc.output('arraybuffer'));
+      expect(fallbackBytes.byteLength).toBeGreaterThan(3000);
+      expect(new TextDecoder('ascii').decode(fallbackBytes.slice(0, 5))).toBe('%PDF-');
+      const fallbackText = extractPdfText(fallbackDoc);
+      expect(fallbackText).toContain('Workspace Division (Section Divider)');
+      expect(fallbackText).toContain('Pipe Name / Tag');
+      expect(fallbackText).toContain('Fitting Name / Tag');
+      expect(fallbackText).toContain('Equipment Name / Tag');
+    },
+    20_000,
+  );
 });

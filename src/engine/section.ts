@@ -14,6 +14,7 @@ import { STANDARD_GRAVITY_MS2 } from '../data/waterProperties';
 import type {
   AshraeLimitCheck,
   AshraeVelocityProfile,
+  KvCatalogConfig,
   PipeSectionInput,
   PipeSectionResult,
   ResolvedFluid,
@@ -36,6 +37,7 @@ export function calculateSection(
   section: PipeSectionInput,
   fluid: ResolvedFluid,
   ashraeVelocityProfile: AshraeVelocityProfile,
+  kvCatalog?: KvCatalogConfig,
 ): PipeSectionResult {
   const warnings: string[] = [];
 
@@ -89,7 +91,7 @@ export function calculateSection(
   const pipeHeadM = paToHeadM(pipeDpPa, fluid.densityKgM3);
 
   const fittings = section.fittings.map((fitting) =>
-    calculateFitting(fitting, section.nps, section.materialId, velocityMs, fluid),
+    calculateFitting(fitting, section.nps, section.materialId, velocityMs, fluid, undefined, kvCatalog),
   );
   const fittingsDpPa = fittings.reduce((sum, f) => sum + f.totalDpPa, 0);
   const fittingsHeadM = paToHeadM(fittingsDpPa, fluid.densityKgM3);

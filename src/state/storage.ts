@@ -1,5 +1,6 @@
 import {
   DEFAULT_ITEM_COLORS,
+  DEFAULT_KV_CATALOG_CONFIG,
   type ConnectionMode,
   type DividerColorId,
   type EquipmentCategory,
@@ -9,6 +10,9 @@ import {
   type FittingType,
   type ItemColorId,
   type ItemColorScheme,
+  type KvCatalogConfig,
+  type KvManufacturerId,
+  type KvValveCategory,
   type NominalPipeSize,
   type PipeMaterialId,
   type ProjectState,
@@ -24,6 +28,7 @@ import {
   type WorkspacePipeItem,
 } from '../types';
 import {
+  DEFAULT_CHW_TEMP_C,
   DEFAULT_SHORTCUT_BINDINGS,
   DEFAULT_SHORTCUT_CONFIG,
   FITTINGS_CATALOG_MAP,
@@ -41,10 +46,29 @@ import { normalizeParentChildGroups } from './projectReducer';
 
 export const PROJECT_STORAGE_KEY = 'chwp-head-calc:project:v2';
 export const LEGACY_PROJECT_STORAGE_KEY_V1 = 'chwp-head-calc:project:v1';
+export const DIRTY_STATE_STORAGE_KEY = 'headflow:unsaved-changes:v1';
 export const SHORTCUTS_STORAGE_KEY = 'chwp-head-calc:shortcuts:v2';
 export const LEGACY_SHORTCUTS_STORAGE_KEY_V1 = 'chwp-head-calc:shortcuts:v1';
 
 const VALID_ITEM_COLORS: ReadonlySet<ItemColorId> = new Set(ITEM_COLOR_IDS);
+
+const VALID_KV_MANUFACTURERS: ReadonlySet<KvManufacturerId> = new Set([
+  'CRANE',
+  'MAPLEF',
+  'HERZ',
+  'DANFOSS',
+  'IMI_TA',
+  'OVENTROP',
+  'BRAY',
+]);
+
+const VALID_KV_VALVE_CATEGORIES: readonly KvValveCategory[] = [
+  'VALVE_BALANCING_DRV',
+  'VALVE_BUTTERFLY',
+  'VALVE_BALL',
+  'VALVE_LIFT_CHECK',
+  'Y_STRAINER_K',
+];
 
 const VALID_EQUIPMENT_CATEGORIES: ReadonlySet<EquipmentCategory> = new Set([
   'PUMP',
@@ -228,6 +252,31 @@ function normalizeDividerColor(raw: unknown): DividerColorId {
 
 function normalizeGeometry(raw: unknown): FittingGeometry {
   return isRecord(raw) ? ({ ...raw } as FittingGeometry) : {};
+}
+
+export function normalizeKvCatalog(raw: unknown): KvCatalogConfig {
+  if (!isRecord(raw)) {
+    return { preset: DEFAULT_KV_CATALOG_CONFIG.preset, overrides: {} };
+  }
+  const preset: KvManufacturerId =
+    typeof raw.preset === 'string' && VALID_KV_MANUFACTURERS.has(raw.preset as KvManufacturerId)
+      ? (raw.preset as KvManufacturerId)
+      : DEFAULT_KV_CATALOG_CONFIG.preset;
+
+  const overrides: Partial<Record<KvValveCategory, KvManufacturerId>> = {};
+  if (isRecord(raw.overrides)) {
+    for (const category of VALID_KV_VALVE_CATEGORIES) {
+      const candidate = raw.overrides[category];
+      if (
+        typeof candidate === 'string' &&
+        VALID_KV_MANUFACTURERS.has(candidate as KvManufacturerId)
+      ) {
+        overrides[category] = candidate as KvManufacturerId;
+      }
+    }
+  }
+
+  return { preset, overrides };
 }
 
 function migrateV1SectionsToItems(
@@ -624,7 +673,7 @@ export function validateAndNormalizeProject(
           temperatureC:
             typeof fluidRaw.temperatureC === 'number' && Number.isFinite(fluidRaw.temperatureC)
               ? Math.min(100, Math.max(4, fluidRaw.temperatureC))
-              : 7.0,
+              : DEFAULT_CHW_TEMP_C,
         };
 
   let itemsResult: { ok: true; items: WorkspaceItem[] } | { ok: false; error: string };
@@ -695,6 +744,7 @@ export function validateAndNormalizeProject(
       typeof raw.linkParentChildQuantity === 'boolean' ? raw.linkParentChildQuantity : false,
     autoSizeNewPipes:
       typeof raw.autoSizeNewPipes === 'boolean' ? raw.autoSizeNewPipes : false,
+    kvCatalog: normalizeKvCatalog(raw.kvCatalog),
     pumpSettings: {
       safetyFactorPct:
         typeof pumpRaw.safetyFactorPct === 'number' &&
@@ -771,6 +821,25 @@ export function saveProjectToStorage(state: ProjectState): void {
   }
 }
 
+export function loadDirtyStateFromStorage(): boolean | null {
+  try {
+    const raw = window.localStorage.getItem(DIRTY_STATE_STORAGE_KEY);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveDirtyStateToStorage(dirty: boolean): void {
+  try {
+    window.localStorage.setItem(DIRTY_STATE_STORAGE_KEY, dirty ? '1' : '0');
+  } catch {
+    // Ignore storage quota / private-mode errors gracefully
+  }
+}
+
 export function parseProjectJson(
   text: string,
 ): { ok: true; state: ProjectState } | { ok: false; error: string } {
@@ -790,10 +859,14 @@ function sanitizeFilenamePart(raw: string, fallback: string): string {
   return cleaned || fallback;
 }
 
-export function downloadProjectJson(state: ProjectState): string {
+export function buildProjectFilename(state: ProjectState): string {
   const tag = sanitizeFilenamePart(state.metadata.systemTag || state.metadata.projectName, 'HeadFlow');
   const date = state.metadata.dateIso || new Date().toISOString().slice(0, 10);
-  const filename = `HeadFlow_Project_${tag}_${date}.headflow.json`;
+  return `HeadFlow_Project_${tag}_${date}.headflow`;
+}
+
+export function downloadProjectJson(state: ProjectState): string {
+  const filename = buildProjectFilename(state);
   const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

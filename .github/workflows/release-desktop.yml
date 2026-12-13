@@ -55,7 +55,7 @@ jobs:
         with:
           tagName: ${{ github.ref_name }}
           releaseName: HeadFlow ${{ github.ref_name }}
-          releaseBody: 'Download the Windows installer (`.msi`) below. Note: HeadFlow v1.0.0 is open-source and unsigned, so Windows may show an "Unknown publisher" UAC prompt during installation.'
+          releaseBody: 'Download the Windows installer (`.msi`) below. Note: HeadFlow ${{ github.ref_name }} is open-source and unsigned, so Windows may show an "Unknown publisher" UAC prompt during installation.'
           releaseDraft: true
           prerelease: false
 

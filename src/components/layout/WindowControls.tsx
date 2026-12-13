@@ -8,6 +8,7 @@ export interface DesktopWindowState {
   minimize: () => void;
   toggleMaximize: () => void;
   close: () => void;
+  destroy: () => void;
   startDragging: () => void;
 }
 
@@ -72,6 +73,11 @@ export function useDesktopWindow(): DesktopWindowState {
     void getCurrentWindow().close().catch(() => {});
   }, [isDesktop]);
 
+  const destroy = useCallback(() => {
+    if (!isDesktop) return;
+    void getCurrentWindow().destroy().catch(() => {});
+  }, [isDesktop]);
+
   const startDragging = useCallback(() => {
     if (!isDesktop) return;
     void getCurrentWindow().startDragging().catch(() => {});
@@ -83,6 +89,7 @@ export function useDesktopWindow(): DesktopWindowState {
     minimize,
     toggleMaximize,
     close,
+    destroy,
     startDragging,
   };
 }
@@ -92,6 +99,7 @@ export interface WindowControlsProps {
   onMinimize: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
+  onRequestClose?: () => void;
 }
 
 const CAPTION_BUTTON_BASE =
@@ -106,6 +114,7 @@ export function WindowControls({
   onMinimize,
   onToggleMaximize,
   onClose,
+  onRequestClose,
 }: WindowControlsProps) {
   return (
     <div className="flex h-full shrink-0 items-stretch" data-no-drag="true">
@@ -150,7 +159,7 @@ export function WindowControls({
 
       <button
         type="button"
-        onClick={onClose}
+        onClick={onRequestClose ?? onClose}
         aria-label="Close"
         title="Close"
         className="inline-flex h-full w-[46px] cursor-pointer items-center justify-center text-[var(--header-fg)]/75 transition-colors hover:bg-[#E81123] hover:text-white active:bg-[#C50F1F] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-white/60"

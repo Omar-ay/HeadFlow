@@ -1,11 +1,15 @@
 import {
   DEFAULT_ITEM_COLORS,
+  DEFAULT_KV_CATALOG_CONFIG,
   type CustomViscosityUnit,
   type DividerColorId,
   type EquipmentCategory,
   type FittingType,
   type FluidConfig,
   type ItemColorId,
+  type KvCatalogConfig,
+  type KvManufacturerId,
+  type KvValveCategory,
   type NominalPipeSize,
   type PipeMaterialId,
   type ProjectMetadata,
@@ -698,6 +702,7 @@ export type ProjectAction =
   | { type: 'SET_ITEM_COLOR'; kind: 'pipe' | 'fitting' | 'equipment'; color: ItemColorId }
   | { type: 'SET_LINK_PARENT_CHILD_QUANTITY'; enabled: boolean }
   | { type: 'SET_AUTO_SIZE_NEW_PIPES'; enabled: boolean }
+  | { type: 'SET_KV_CATALOG'; kvCatalog: KvCatalogConfig }
   | { type: 'AUTO_SIZE_PIPES'; itemIds: string[] }
   | { type: 'UPDATE_PUMP_SETTINGS'; patch: Partial<PumpDesignSettings> }
   | { type: 'ADD_ITEM'; item: WorkspaceItem; afterId?: string | null }
@@ -935,6 +940,35 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
         ...state,
         autoSizeNewPipes: action.enabled,
       };
+
+    case 'SET_KV_CATALOG': {
+      const current = state.kvCatalog ?? DEFAULT_KV_CATALOG_CONFIG;
+      const nextOverrides: Partial<Record<KvValveCategory, KvManufacturerId>> = {};
+      if (action.kvCatalog.overrides) {
+        for (const [key, value] of Object.entries(action.kvCatalog.overrides)) {
+          if (value) {
+            nextOverrides[key as KvValveCategory] = value;
+          }
+        }
+      }
+      const nextConfig: KvCatalogConfig = {
+        preset: action.kvCatalog.preset,
+        overrides: nextOverrides,
+      };
+      if (
+        current.preset === nextConfig.preset &&
+        shallowEqualObjects(
+          (current.overrides ?? {}) as Record<string, unknown>,
+          (nextConfig.overrides ?? {}) as Record<string, unknown>,
+        )
+      ) {
+        return state;
+      }
+      return {
+        ...state,
+        kvCatalog: nextConfig,
+      };
+    }
 
     case 'AUTO_SIZE_PIPES': {
       if (action.itemIds.length === 0) return state;
@@ -1708,8 +1742,21 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
       const hasIncomingBranding =
         incomingCompanyName.length > 0 || Boolean(incomingMeta.companyLogoDataUrl);
 
+      const incomingKv = action.project.kvCatalog;
+      const kvCatalog: KvCatalogConfig = incomingKv
+        ? {
+            preset: incomingKv.preset ?? DEFAULT_KV_CATALOG_CONFIG.preset,
+            overrides: incomingKv.overrides ? { ...incomingKv.overrides } : {},
+          }
+        : {
+            preset: DEFAULT_KV_CATALOG_CONFIG.preset,
+            overrides: {},
+          };
+
       return {
         ...action.project,
+        theme: state.theme,
+        kvCatalog,
         metadata: {
           ...incomingMeta,
           companyName: hasIncomingBranding
@@ -1756,6 +1803,10 @@ export function projectReducer(state: ProjectState, action: ProjectAction): Proj
       return {
         ...fresh,
         theme: state.theme,
+        kvCatalog: {
+          preset: DEFAULT_KV_CATALOG_CONFIG.preset,
+          overrides: {},
+        },
         metadata: {
           ...fresh.metadata,
           companyName: state.metadata.companyName ?? '',
@@ -2165,6 +2216,9 @@ export function describeProjectAction(
 
     case 'SET_AUTO_SIZE_NEW_PIPES':
       return `${action.enabled ? 'Enabled' : 'Disabled'} auto-size for new pipes`;
+
+    case 'SET_KV_CATALOG':
+      return 'Updated Valve Kv Catalog';
 
     case 'AUTO_SIZE_PIPES': {
       const targetIds = new Set(action.itemIds);

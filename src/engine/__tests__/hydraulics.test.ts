@@ -1087,10 +1087,28 @@ describe('Reducer & Enlarger Side-Invariance & Complete 19-Fitting Catalog', () 
       connectionMode: 'AUTO',
       geometry: {},
     };
-    expect(calculateFitting(bfvItem, '6"', 'CS_SEAMLESS_A106_SCH40', 2, fluid).autoKv).toBe(1350);
-    expect(calculateFitting(bfvItem, '12"', 'CS_SEAMLESS_A106_SCH40', 2, fluid).autoKv).toBe(7051);
-    expect(calculateFitting(bfvItem, '18"', 'CS_SEAMLESS_A106_SCH40', 2, fluid).autoKv).toBe(18551);
-    // Fallback to Crane 45·f_T for sizes below DN 50 (where Butterfly Kv table starts at 2")
+    // Default Crane Fluid Systems dataset (covers 2"-12"; >=14" falls back to Crane TP-410 K)
+    expect(calculateFitting(bfvItem, '6"', 'CS_SEAMLESS_A106_SCH40', 2, fluid).autoKv).toBe(1347);
+    expect(calculateFitting(bfvItem, '12"', 'CS_SEAMLESS_A106_SCH40', 2, fluid).autoKv).toBe(7037);
+    const bfv18Crane = calculateFitting(bfvItem, '18"', 'CS_SEAMLESS_A106_SCH40', 2, fluid);
+    expect(bfv18Crane.autoKv).toBeUndefined();
+    expect(bfv18Crane.resolvedLossMode).toBe('K');
+    expect(bfv18Crane.leOverD).toBe(25);
+    // Explicit Maplef preset preserves legacy 2"-24" Butterfly Kv tables
+    const maplefCatalog = { preset: 'MAPLEF' as const, overrides: {} };
+    expect(
+      calculateFitting(bfvItem, '6"', 'CS_SEAMLESS_A106_SCH40', 2, fluid, undefined, maplefCatalog)
+        .autoKv,
+    ).toBe(1350);
+    expect(
+      calculateFitting(bfvItem, '12"', 'CS_SEAMLESS_A106_SCH40', 2, fluid, undefined, maplefCatalog)
+        .autoKv,
+    ).toBe(7051);
+    expect(
+      calculateFitting(bfvItem, '18"', 'CS_SEAMLESS_A106_SCH40', 2, fluid, undefined, maplefCatalog)
+        .autoKv,
+    ).toBe(18551);
+    // Fallback to Crane 45*f_T for sizes below DN 50 (where Butterfly Kv table starts at 2")
     expect(calculateFitting(bfvItem, '1"', 'CS_SEAMLESS_A106_SCH40', 1, fluid).leOverD).toBe(45);
     expect(
       calculateFitting(bfvItem, '1"', 'CS_SEAMLESS_A106_SCH40', 1, fluid).warnings.length,
@@ -1183,9 +1201,31 @@ describe('Reducer & Enlarger Side-Invariance & Complete 19-Fitting Catalog', () 
       2,
       fluid,
     );
-    expect(wafer6.autoKv).toBe(750);
-    expect(wafer12.autoKv).toBe(3676);
-    expect(wafer20.autoKv).toBe(11415);
+    // Default Crane Fluid Systems wafer check (covers 2"-12"; >=14" falls back to Crane TP-410 K)
+    expect(wafer6.autoKv).toBe(688);
+    expect(wafer12.autoKv).toBe(3170);
+    expect(wafer20.autoKv).toBeUndefined();
+    expect(wafer20.resolvedLossMode).toBe('K');
+    expect(wafer20.leOverD).toBe(20);
+    // Explicit Maplef preset preserves legacy wafer check Kv values through 24"
+    expect(
+      calculateFitting(
+        {
+          id: 'wc3-maplef',
+          name: 'WC',
+          quantity: 1,
+          type: 'VALVE_LIFT_CHECK',
+          connectionMode: 'AUTO',
+          geometry: { liftCheckStyle: 'WAFER_TILTING_DISC' },
+        },
+        '20"',
+        'CS_SEAMLESS_A106_SCH40',
+        2,
+        fluid,
+        undefined,
+        maplefCatalog,
+      ).autoKv,
+    ).toBe(11415);
     expect(liftGlobe.leOverD).toBe(600);
 
     const entProj = calculateFitting(
@@ -3171,21 +3211,42 @@ describe('ASHRAE Ch. 22 Tables 1 & 2 K-Factors & Unbranded Auto-Selected Valve K
   });
 
   it('auto-selects unbranded valve Kv by size and opening angle, updates linked fittings live on resize, preserves overrides, and auto-migrates legacy equipment valves/strainers/flex', () => {
-    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '1/2"')).toBe(2.2);
-    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '2"')).toBe(43.2);
-    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '6"')).toBe(476);
-    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '12"')).toBe(1743);
+    // Default catalog is Crane Fluid Systems (v1.1.0)
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '1/2"')).toBe(2.14);
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '2"')).toBe(31.3);
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '6"')).toBe(380);
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '12"')).toBe(1521);
     expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '16"')).toBeUndefined();
 
-    expect(getDefaultFittingValveKv('VALVE_BALL', '2"')).toBe(420);
-    expect(getDefaultFittingValveKv('VALVE_BUTTERFLY', '8"')).toBe(2680);
-    expect(getButterflyValveKv('4"', 90)).toBe(513);
-    expect(getButterflyValveKv('4"', 70)).toBe(311);
-    expect(getButterflyValveKv('4"', 50)).toBe(119);
-    expect(getButterflyValveKv('24"', 80)).toBe(33535);
-    expect(getButterflyValveKv('24"', 90)).toBe(36851);
-    expect(getDefaultFittingValveKv('VALVE_LIFT_CHECK', '8"', 'WAFER_TILTING_DISC')).toBe(1432);
-    expect(getDefaultFittingValveKv('Y_STRAINER_K', '4"')).toBe(245);
+    // Crane D171 ball valve has no published Kv -> returns undefined so engine uses K = 3 * f_T
+    expect(getDefaultFittingValveKv('VALVE_BALL', '2"')).toBeUndefined();
+    expect(getDefaultFittingValveKv('VALVE_BUTTERFLY', '8"')).toBe(2675);
+    expect(getButterflyValveKv('4"', 90)).toBe(512);
+    // Crane publishes 90 deg only; requesting 70/50 falls back to 90 deg full-open Kv
+    expect(getButterflyValveKv('4"', 70)).toBe(512);
+    expect(getButterflyValveKv('4"', 50)).toBe(512);
+    expect(getButterflyValveKv('24"', 80)).toBeUndefined();
+    expect(getButterflyValveKv('24"', 90)).toBeUndefined();
+    expect(getDefaultFittingValveKv('VALVE_LIFT_CHECK', '8"', 'WAFER_TILTING_DISC')).toBe(1315);
+    expect(getDefaultFittingValveKv('Y_STRAINER_K', '4"')).toBe(180);
+
+    // Explicit Maplef preset preserves legacy v1.0 Kv tables verbatim
+    const maplefCatalog = { preset: 'MAPLEF' as const, overrides: {} };
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '1/2"', undefined, 90, maplefCatalog)).toBe(2.2);
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '2"', undefined, 90, maplefCatalog)).toBe(43.2);
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '6"', undefined, 90, maplefCatalog)).toBe(476);
+    expect(getDefaultFittingValveKv('VALVE_BALANCING_DRV', '12"', undefined, 90, maplefCatalog)).toBe(1743);
+    expect(getDefaultFittingValveKv('VALVE_BALL', '2"', undefined, 90, maplefCatalog)).toBe(420);
+    expect(getDefaultFittingValveKv('VALVE_BUTTERFLY', '8"', undefined, 90, maplefCatalog)).toBe(2680);
+    expect(getButterflyValveKv('4"', 90, maplefCatalog)).toBe(513);
+    expect(getButterflyValveKv('4"', 70, maplefCatalog)).toBe(311);
+    expect(getButterflyValveKv('4"', 50, maplefCatalog)).toBe(119);
+    expect(getButterflyValveKv('24"', 80, maplefCatalog)).toBe(33535);
+    expect(getButterflyValveKv('24"', 90, maplefCatalog)).toBe(36851);
+    expect(
+      getDefaultFittingValveKv('VALVE_LIFT_CHECK', '8"', 'WAFER_TILTING_DISC', 90, maplefCatalog),
+    ).toBe(1432);
+    expect(getDefaultFittingValveKv('Y_STRAINER_K', '4"', undefined, 90, maplefCatalog)).toBe(245);
 
     const pipeDim8 = getPipeDimension('CS_SEAMLESS_A106_SCH40', '8"')!;
     const bfvRes = calculateFitting(
@@ -3203,12 +3264,30 @@ describe('ASHRAE Ch. 22 Tables 1 & 2 K-Factors & Unbranded Auto-Selected Valve K
       fluid,
     );
     expect(bfvRes.resolvedLossMode).toBe('KV');
-    expect(bfvRes.autoKv).toBe(2680);
-    expect(bfvRes.effectiveKv).toBe(2680);
+    expect(bfvRes.autoKv).toBe(2675);
+    expect(bfvRes.effectiveKv).toBe(2675);
     expect(bfvRes.isAutoKv).toBe(true);
-    expect(bfvRes.kRefSection).toBeCloseTo(kvToKFactor(2680, pipeDim8.idMm), 10);
+    expect(bfvRes.kRefSection).toBeCloseTo(kvToKFactor(2675, pipeDim8.idMm), 10);
 
-    // Throttled 70 deg Butterfly Valve uses Kv = 1626 at 8" (DN 200) -> higher dP
+    // Crane publishes 90 deg full-open only -> 70 deg falls back safely to 90 deg (2675)
+    const bfvCraneAngleFallback = calculateFitting(
+      {
+        id: 'bfv-8-70-crane',
+        name: 'BFV 70 deg',
+        quantity: 1,
+        type: 'VALVE_BUTTERFLY',
+        connectionMode: 'AUTO',
+        geometry: { butterflyAngleDeg: 70 },
+      },
+      '8"',
+      'CS_SEAMLESS_A106_SCH40',
+      2.0,
+      fluid,
+    );
+    expect(bfvCraneAngleFallback.effectiveKv).toBe(2675);
+    expect(bfvCraneAngleFallback.velocityRefNote).toContain('90° open');
+
+    // Manufacturers with published opening angles (e.g. Maplef) throttle at 70 deg (Kv = 1626 at 8")
     const bfvThrottled = calculateFitting(
       {
         id: 'bfv-8-70',
@@ -3222,6 +3301,8 @@ describe('ASHRAE Ch. 22 Tables 1 & 2 K-Factors & Unbranded Auto-Selected Valve K
       'CS_SEAMLESS_A106_SCH40',
       2.0,
       fluid,
+      undefined,
+      maplefCatalog,
     );
     expect(bfvThrottled.effectiveKv).toBe(1626);
     expect(bfvThrottled.totalDpPa).toBeGreaterThan(bfvRes.totalDpPa * 2.5);
@@ -3229,6 +3310,8 @@ describe('ASHRAE Ch. 22 Tables 1 & 2 K-Factors & Unbranded Auto-Selected Valve K
     // Linked DRV Balancing Valve with kvOverride=null updates live when parent pipe resizes;
     // manual DRV Balancing Valve with kvOverride=120 stays fixed.
     const base = createDefaultProject();
+    expect(base.fluid).toEqual({ mode: 'PURE_WATER', temperatureC: 7.0 });
+    expect(base.kvCatalog).toEqual({ preset: 'CRANE', overrides: {} });
     const state: ProjectState = {
       ...base,
       items: [
@@ -3281,7 +3364,7 @@ describe('ASHRAE Ch. 22 Tables 1 & 2 K-Factors & Unbranded Auto-Selected Valve K
     const res4 = calculateWorkspace(state);
     const auto4 = res4.items.find((i) => i.itemId === 'drv-auto') as WorkspaceFittingResult;
     const man4 = res4.items.find((i) => i.itemId === 'drv-manual') as WorkspaceFittingResult;
-    expect(auto4.effectiveKv).toBe(213);
+    expect(auto4.effectiveKv).toBe(146);
     expect(man4.effectiveKv).toBe(120);
 
     const resized = projectReducer(state, {
@@ -3292,8 +3375,19 @@ describe('ASHRAE Ch. 22 Tables 1 & 2 K-Factors & Unbranded Auto-Selected Valve K
     const res6 = calculateWorkspace(resized);
     const auto6 = res6.items.find((i) => i.itemId === 'drv-auto') as WorkspaceFittingResult;
     const man6 = res6.items.find((i) => i.itemId === 'drv-manual') as WorkspaceFittingResult;
-    expect(auto6.effectiveKv).toBe(476);
+    expect(auto6.effectiveKv).toBe(380);
     expect(man6.effectiveKv).toBe(120);
+
+    // Switching catalog preset to MAPLEF updates auto-selected DRV Kv live while preserving manual override
+    const switchedToMaplef = projectReducer(resized, {
+      type: 'SET_KV_CATALOG',
+      kvCatalog: maplefCatalog,
+    });
+    const res6Maplef = calculateWorkspace(switchedToMaplef);
+    const auto6Maplef = res6Maplef.items.find((i) => i.itemId === 'drv-auto') as WorkspaceFittingResult;
+    const man6Maplef = res6Maplef.items.find((i) => i.itemId === 'drv-manual') as WorkspaceFittingResult;
+    expect(auto6Maplef.effectiveKv).toBe(476);
+    expect(man6Maplef.effectiveKv).toBe(120);
 
     // Auto-migration of legacy saved V2 Equipment items (CONTROL_VALVE, BALANCING_VALVE, STRAINER, FLEX_CONNECTOR)
     const legacySavedPayload = {

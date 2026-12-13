@@ -28,13 +28,13 @@ import type {
   WorkspaceFittingItem,
 } from '../../types';
 import {
-  BUTTERFLY_OPENING_ANGLES,
   FITTINGS_CATALOG,
   FITTINGS_CATALOG_MAP,
   FITTING_CATEGORY_LABELS,
   REDUCER_ENLARGER_THETA_CHIPS_DEG,
   ROUNDED_ENTRANCE_K_TABLE,
   formatPipeSizeLabel,
+  getAvailableButterflyAngles,
   getAvailableSizesForMaterial,
   getButterflyValveKv,
   getDefaultFittingValveKv,
@@ -53,7 +53,7 @@ import {
   pressureUnitLabel,
   resolveConnectionType,
 } from '../../engine';
-import { createUniqueId } from '../../state';
+import { createUniqueId, useProject } from '../../state';
 import { NumericInput } from '../common';
 import type { ParentOption } from '../workspace/parentOptions';
 import { FittingSchematicSvg } from './FittingSchematicSvg';
@@ -169,6 +169,8 @@ export const FittingPickerModal: React.FC<FittingPickerModalProps> = ({
   siFlowUnit,
   siPressureUnit = 'kPa',
 }) => {
+  const { state } = useProject();
+  const kvCatalog = state.kvCatalog;
   const [category, setCategory] = useState<CategoryFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [nameTouched, setNameTouched] = useState(false);
@@ -333,8 +335,9 @@ export const FittingPickerModal: React.FC<FittingPickerModalProps> = ({
         effectiveVelocityMs,
         fluid,
         effectiveFlowM3s,
+        kvCatalog,
       ),
-    [draft, effectiveNps, effectiveMaterialId, effectiveVelocityMs, effectiveFlowM3s, fluid],
+    [draft, effectiveNps, effectiveMaterialId, effectiveVelocityMs, effectiveFlowM3s, fluid, kvCatalog],
   );
 
   const autoResolvedConn = useMemo(
@@ -1196,48 +1199,66 @@ export const FittingPickerModal: React.FC<FittingPickerModalProps> = ({
               )}
 
               {/* Butterfly Opening Angle */}
-              {activeEntry.supportsButterflyAngle && (
-                <div className="space-y-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-3">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-[var(--color-foreground)]">
-                      Disc Opening Angle (90° = Full Open)
-                    </span>
-                    <span className="eng-num theme-accent-text font-semibold">
-                      {getButterflyValveKv(effectiveNps, draft.geometry.butterflyAngleDeg ?? 90) !==
-                      undefined
-                        ? `Kv = ${getButterflyValveKv(effectiveNps, draft.geometry.butterflyAngleDeg ?? 90)}`
-                        : 'K fallback'}
-                    </span>
+              {activeEntry.supportsButterflyAngle && (() => {
+                const availableAngles = getAvailableButterflyAngles(kvCatalog, effectiveNps);
+                const selectedAngle = availableAngles.includes(draft.geometry.butterflyAngleDeg ?? 90)
+                  ? (draft.geometry.butterflyAngleDeg ?? 90)
+                  : 90;
+                const previewButterflyKv = getButterflyValveKv(
+                  effectiveNps,
+                  selectedAngle,
+                  kvCatalog,
+                );
+                return (
+                  <div className="space-y-2 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-3">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-semibold text-[var(--color-foreground)]">
+                        {availableAngles.length > 1
+                          ? 'Disc Opening Angle (90° = Full Open)'
+                          : 'Disc Opening Angle'}
+                      </span>
+                      <span className="eng-num theme-accent-text font-semibold">
+                        {previewButterflyKv !== undefined
+                          ? `Kv = ${previewButterflyKv}`
+                          : 'K fallback'}
+                      </span>
+                    </div>
+                    {availableAngles.length > 1 ? (
+                      <div className="flex flex-wrap gap-1.5">
+                        {availableAngles.map((ang) => {
+                          const active = selectedAngle === ang;
+                          return (
+                            <button
+                              key={ang}
+                              type="button"
+                              onClick={() =>
+                                setDraft((prev) => ({
+                                  ...prev,
+                                  geometry: {
+                                    ...prev.geometry,
+                                    butterflyAngleDeg: ang as ButterflyOpeningAngle,
+                                  },
+                                }))
+                              }
+                              className={`eng-num cursor-pointer rounded-xl border px-2.5 py-1 text-xs font-semibold transition-colors ${
+                                active
+                                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--accent-on-primary)]'
+                                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-foreground)]'
+                              }`}
+                            >
+                              {ang}°
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[var(--color-muted)]">
+                        90° (Full Open) only - selected manufacturer only publishes full-open Kv.
+                      </p>
+                    )}
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {BUTTERFLY_OPENING_ANGLES.map((ang) => {
-                      const active = (draft.geometry.butterflyAngleDeg ?? 90) === ang;
-                      return (
-                        <button
-                          key={ang}
-                          type="button"
-                          onClick={() =>
-                            setDraft((prev) => ({
-                              ...prev,
-                              geometry: {
-                                ...prev.geometry,
-                                butterflyAngleDeg: ang as ButterflyOpeningAngle,
-                              },
-                            }))
-                          }
-                          className={`eng-num cursor-pointer rounded-xl border px-2.5 py-1 text-xs font-semibold transition-colors ${
-                            active
-                              ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-[var(--accent-on-primary)]'
-                              : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-muted)] hover:text-[var(--color-foreground)]'
-                          }`}
-                        >
-                          {ang}°
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Y-Strainer Advisory */}
               {draft.type === 'Y_STRAINER_K' && liveResult.resolvedLossMode !== 'DATASHEET_DP' && (
@@ -1262,6 +1283,7 @@ export const FittingPickerModal: React.FC<FittingPickerModalProps> = ({
                   effectiveNps,
                   draft.geometry.liftCheckStyle,
                   draft.geometry.butterflyAngleDeg ?? 90,
+                  kvCatalog,
                 );
                 const hasManualKv =
                   draft.kvOverride !== null &&

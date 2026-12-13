@@ -295,6 +295,7 @@ export function calculateWorkspace(state: ProjectState): WorkspaceSummaryResult 
         velocityMs,
         fluid,
         chain.resolvedFlowM3s,
+        state.kvCatalog,
       );
 
       const totalDpPa = isFrozen ? 0 : fitRes.totalDpPa;

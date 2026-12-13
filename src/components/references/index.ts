@@ -8,3 +8,5 @@ export { EquationsReference } from './EquationsReference';
 export type { EquationsReferenceProps } from './EquationsReference';
 export { WhereUsedMap } from './WhereUsedMap';
 export type { WhereUsedMapProps } from './WhereUsedMap';
+export { KvTableViewer } from './KvTableViewer';
+export type { KvTableViewerProps } from './KvTableViewer';

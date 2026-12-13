@@ -8,3 +8,4 @@ export * from './PdfExportModal';
 export * from './PwaPrompts';
 export * from './WindowControls';
 export * from './CompanyBrandingEditor';
+export * from './UnsavedChangesModal';

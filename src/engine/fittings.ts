@@ -13,6 +13,7 @@ import {
   lookupAshraeFittingK,
 } from '../data/fittingsCatalog';
 import {
+  getAvailableButterflyAngles,
   getDefaultFittingValveKv,
   kvToKFactor,
 } from '../data/valveKvCatalog';
@@ -28,6 +29,7 @@ import type {
   FittingItem,
   FittingLossMode,
   FittingResult,
+  KvCatalogConfig,
   NominalPipeSize,
   PipeMaterialId,
   ResolvedFluid,
@@ -318,6 +320,7 @@ export function calculateFitting(
   sectionVelocityMs: number,
   fluid: ResolvedFluid,
   flowM3s?: number,
+  kvCatalog?: KvCatalogConfig,
 ): FittingResult {
   const catalogEntry = FITTINGS_CATALOG_MAP[fitting.type];
   const resolvedConnection = resolveConnectionType(fitting.connectionMode, sectionNps);
@@ -387,8 +390,19 @@ export function calculateFitting(
       fitting.kvOverride > 0
         ? fitting.kvOverride
         : undefined;
-    const angleDeg = fitting.geometry?.butterflyAngleDeg ?? 90;
-    const catalogKv = getDefaultFittingValveKv(fitting.type, sectionNps, liftStyle, angleDeg);
+    const rawAngleDeg = fitting.geometry?.butterflyAngleDeg ?? 90;
+    const availableAngles =
+      fitting.type === 'VALVE_BUTTERFLY'
+        ? getAvailableButterflyAngles(kvCatalog, sectionNps)
+        : [90];
+    const resolvedAngleDeg = availableAngles.includes(rawAngleDeg) ? rawAngleDeg : 90;
+    const catalogKv = getDefaultFittingValveKv(
+      fitting.type,
+      sectionNps,
+      liftStyle,
+      resolvedAngleDeg,
+      kvCatalog,
+    );
     const activeKv = manualKv ?? catalogKv;
 
     if (activeKv !== undefined && activeKv > 0) {
@@ -404,7 +418,7 @@ export function calculateFitting(
       kRefSection = sectionDim && sectionDim.idMm > 0 ? kvToKFactor(activeKv, sectionDim.idMm) : 0;
 
       if (fitting.type === 'VALVE_BUTTERFLY') {
-        velocityRefNote = `${isAutoKv ? 'Auto ' : ''}Kv = ${activeKv} (${angleDeg}° open, DN ${dn})`;
+        velocityRefNote = `${isAutoKv ? 'Auto ' : ''}Kv = ${activeKv} (${resolvedAngleDeg}° open, DN ${dn})`;
       } else {
         velocityRefNote = `${isAutoKv ? 'Auto ' : ''}Kv = ${activeKv} (DN ${dn})`;
       }

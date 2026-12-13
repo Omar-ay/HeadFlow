@@ -6,6 +6,7 @@ import type {
   FittingItem,
   FittingType,
   HookupKitId,
+  KvCatalogConfig,
   NominalPipeSize,
   PipeMaterialId,
   WorkspaceEquipmentItem,
@@ -565,6 +566,7 @@ export function buildWorkspaceHookupKitItems(
   parentId?: string | null,
   enabledItemIds?: ReadonlySet<string> | readonly string[],
   idFactory?: () => string,
+  kvCatalog?: KvCatalogConfig,
 ): (WorkspaceFittingItem | WorkspaceEquipmentItem)[] {
   const kit = EQUIPMENT_HOOKUP_KIT_MAP[kitId];
   const resolvedTag = tag.trim() || kit.defaultTagPrefix;
@@ -603,7 +605,7 @@ export function buildWorkspaceHookupKitItems(
       const lossMode = item.defaultLossMode;
       const autoDrvKv =
         resolvedType === 'VALVE_BALANCING_DRV'
-          ? getDefaultFittingValveKv('VALVE_BALANCING_DRV', nps)
+          ? getDefaultFittingValveKv('VALVE_BALANCING_DRV', nps, undefined, 90, kvCatalog)
           : undefined;
 
       result.push({
@@ -661,6 +663,7 @@ export function buildHookupKitItems(
   nps: NominalPipeSize,
   enabledItemIds?: ReadonlySet<string> | readonly string[],
   idFactory?: () => string,
+  kvCatalog?: KvCatalogConfig,
 ): { fittings: FittingItem[]; equipment: EquipmentItem[] } {
   const flat = buildWorkspaceHookupKitItems(
     kitId,
@@ -671,6 +674,7 @@ export function buildHookupKitItems(
     null,
     enabledItemIds,
     idFactory,
+    kvCatalog,
   );
   const fittings: FittingItem[] = [];
   const equipment: EquipmentItem[] = [];

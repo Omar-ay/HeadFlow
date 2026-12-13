@@ -9,11 +9,17 @@ import {
   Wrench,
   X,
 } from 'lucide-react';
-import type { StandardsDrawerTab, UnitSystem } from '../../types';
+import {
+  DEFAULT_KV_CATALOG_CONFIG,
+  type KvCatalogConfig,
+  type StandardsDrawerTab,
+  type UnitSystem,
+} from '../../types';
 import { STANDARD_REFERENCE_MAP } from '../../data';
 import { PipeTableViewer } from './PipeTableViewer';
 import { WaterTableViewer } from './WaterTableViewer';
 import { EquationsReference } from './EquationsReference';
+import { KvTableViewer } from './KvTableViewer';
 import { WhereUsedMap } from './WhereUsedMap';
 
 export interface StandardsDrawerProps {
@@ -23,6 +29,7 @@ export interface StandardsDrawerProps {
   highlightRefId?: string;
   activeReferenceIds?: string[];
   unitSystem: UnitSystem;
+  kvCatalog?: KvCatalogConfig;
 }
 
 interface DrawerTabMeta {
@@ -48,6 +55,7 @@ export const StandardsDrawer: React.FC<StandardsDrawerProps> = ({
   highlightRefId,
   activeReferenceIds = [],
   unitSystem,
+  kvCatalog = DEFAULT_KV_CATALOG_CONFIG,
 }) => {
   const [activeTab, setActiveTab] = useState<StandardsDrawerTab>(initialTab);
   const [activeHighlight, setActiveHighlight] = useState<string | undefined>(highlightRefId);
@@ -188,15 +196,24 @@ export const StandardsDrawer: React.FC<StandardsDrawerProps> = ({
               activeReferenceIds={activeReferenceIds}
             />
           )}
-          {(activeTab === 'FRICTION_LIMITS' ||
-            activeTab === 'FITTINGS_K' ||
-            activeTab === 'EQUIPMENT_PUMP') && (
+          {(activeTab === 'FRICTION_LIMITS' || activeTab === 'FITTINGS_K') && (
             <EquationsReference
               tab={activeTab}
               unitSystem={unitSystem}
               highlightRefId={activeHighlight}
               activeReferenceIds={activeReferenceIds}
             />
+          )}
+          {activeTab === 'EQUIPMENT_PUMP' && (
+            <div className="space-y-4">
+              <EquationsReference
+                tab="EQUIPMENT_PUMP"
+                unitSystem={unitSystem}
+                highlightRefId={activeHighlight}
+                activeReferenceIds={activeReferenceIds}
+              />
+              <KvTableViewer kvCatalog={kvCatalog} />
+            </div>
           )}
           {activeTab === 'WHERE_USED' && (
             <WhereUsedMap

@@ -2,22 +2,30 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
+  ChevronDown,
+  ChevronRight,
   Gauge,
+  Info,
   Keyboard,
   Palette,
   RotateCcw,
   Search,
   Settings,
   SlidersHorizontal,
+  Wrench,
   X,
 } from 'lucide-react';
-import type {
-  AshraeVelocityLimitSpec,
-  AshraeVelocityProfile,
-  ShortcutActionId,
-  ShortcutActionMeta,
-  ShortcutBinding,
-  ShortcutCategory,
+import {
+  DEFAULT_KV_CATALOG_CONFIG,
+  type AshraeVelocityLimitSpec,
+  type AshraeVelocityProfile,
+  type KvCatalogConfig,
+  type KvManufacturerId,
+  type KvValveCategory,
+  type ShortcutActionId,
+  type ShortcutActionMeta,
+  type ShortcutBinding,
+  type ShortcutCategory,
 } from '../../types';
 import {
   APP_THEMES,
@@ -25,6 +33,10 @@ import {
   ASHRAE_RECOMMENDED_FRICTION_RANGE,
   ASHRAE_VELOCITY_PROFILES,
   DEFAULT_SHORTCUT_BINDINGS,
+  KV_CATALOG_DISCLAIMER,
+  KV_MANUFACTURER_MAP,
+  KV_MANUFACTURERS,
+  KV_VALVE_CATEGORIES,
   SHORTCUT_ACTIONS,
   bindingsEqual,
   findShortcutConflicts,
@@ -40,9 +52,10 @@ import {
 } from '../../engine';
 import { useProject, useShortcuts } from '../../state';
 import { KeyCap, NumericInput } from '../common';
+import { KvTableViewer } from '../references/KvTableViewer';
 import { SegmentedControl } from '../ui';
 
-export type SettingsTabId = 'general' | 'themes' | 'limits' | 'shortcuts';
+export type SettingsTabId = 'general' | 'themes' | 'limits' | 'valveKv' | 'shortcuts';
 
 export interface SettingsModalProps {
   isOpen: boolean;
@@ -50,7 +63,13 @@ export interface SettingsModalProps {
   initialTab?: SettingsTabId;
 }
 
-type GeneralSettingId = 'unitSystem' | 'viscosityUnit' | 'linkQuantity' | 'autoSizeNewPipes';
+type GeneralSettingId =
+  | 'unitSystem'
+  | 'viscosityUnit'
+  | 'linkQuantity'
+  | 'autoSizeNewPipes'
+  | 'autosave';
+type ValveKvSettingId = 'globalPreset' | 'overrides' | 'previewTables';
 type PumpSettingId =
   | 'autoSizeFrictionLimit'
   | 'safetyFactor'
@@ -62,6 +81,23 @@ interface SearchableSettingMeta<T extends string> {
   id: T;
   searchText: string;
 }
+
+const AUTOSAVE_INTERVAL_CHIPS = [1, 2, 5, 10, 15, 30] as const;
+
+const ALL_MANUFACTURER_SEARCH_TERMS = [
+  'Crane',
+  'Crane Fluid Systems',
+  'Maplef',
+  'Herz',
+  'HERZ Armaturen',
+  'Danfoss',
+  'IMI',
+  'IMI TA',
+  'IMI Hydronic',
+  'Oventrop',
+  'Bray',
+  'Bray Controls',
+].join(' ');
 
 const GENERAL_SETTING_SEARCH_META: readonly SearchableSettingMeta<GeneralSettingId>[] = [
   {
@@ -83,6 +119,26 @@ const GENERAL_SETTING_SEARCH_META: readonly SearchableSettingMeta<GeneralSetting
     id: 'autoSizeNewPipes',
     searchText:
       'Auto-Size New Pipes auto size newly added pipe NPS diameter default off',
+  },
+  {
+    id: 'autosave',
+    searchText:
+      'autosave auto save interval minutes 5 1 2 10 15 30 file saving linked background timer',
+  },
+];
+
+const VALVE_KV_SEARCH_META: readonly SearchableSettingMeta<ValveKvSettingId>[] = [
+  {
+    id: 'globalPreset',
+    searchText: `Valve Kv Catalog Global Manufacturer Preset ${ALL_MANUFACTURER_SEARCH_TERMS} valve valves strainer`,
+  },
+  {
+    id: 'overrides',
+    searchText: `Valve Kv Per-Valve Type Overrides DRV Balancing Butterfly Ball Wafer Lift Check Y-Strainer Y strainer Crane fallback ${ALL_MANUFACTURER_SEARCH_TERMS}`,
+  },
+  {
+    id: 'previewTables',
+    searchText: `Valve Kv Preview Kv Tables datasheet reference disclaimer valve strainer ${ALL_MANUFACTURER_SEARCH_TERMS}`,
   },
 ];
 
@@ -147,13 +203,23 @@ export function SettingsModal({
   onClose,
   initialTab = 'general',
 }: SettingsModalProps) {
-  const { state, summary, dispatch } = useProject();
+  const {
+    state,
+    summary,
+    dispatch,
+    autosavePrefs,
+    setAutosavePrefs,
+    savedFileName,
+    lastSavedAt,
+  } = useProject();
   const { config, isMac, setIsRecording, updateBinding, resetBinding, resetAllBindings } =
     useShortcuts();
 
   const [activeTab, setActiveTab] = useState<SettingsTabId>(initialTab);
   const [recordingAction, setRecordingAction] = useState<ShortcutActionId | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
+  const [kvOverridesOpen, setKvOverridesOpen] = useState(true);
+  const [kvPreviewOpen, setKvPreviewOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -274,6 +340,13 @@ export function SettingsModal({
     ).map((item) => item.id);
   }, [isSearching, searchTokens]);
 
+  const matchingValveKvIds = useMemo(() => {
+    if (!isSearching) return [] as ValveKvSettingId[];
+    return VALVE_KV_SEARCH_META.filter((item) =>
+      matchesSearchTokens(item.searchText, searchTokens),
+    ).map((item) => item.id);
+  }, [isSearching, searchTokens]);
+
   const matchingShortcuts = useMemo(() => {
     if (!isSearching) return [] as ShortcutActionMeta[];
     return SHORTCUT_ACTIONS.filter((action) => {
@@ -325,9 +398,14 @@ export function SettingsModal({
   const generalMatchCount = matchingGeneralIds.length;
   const themesMatchCount = matchingThemes.length;
   const limitsMatchCount = matchingAshraeProfiles.length + matchingPumpIds.length;
+  const valveKvMatchCount = matchingValveKvIds.length;
   const shortcutsMatchCount = matchingShortcuts.length;
   const totalMatchCount =
-    generalMatchCount + themesMatchCount + limitsMatchCount + shortcutsMatchCount;
+    generalMatchCount +
+    themesMatchCount +
+    limitsMatchCount +
+    valveKvMatchCount +
+    shortcutsMatchCount;
 
   const tabs: {
     id: SettingsTabId;
@@ -338,6 +416,7 @@ export function SettingsModal({
     { id: 'general', label: 'General', icon: SlidersHorizontal, matchCount: generalMatchCount },
     { id: 'themes', label: 'Themes', icon: Palette, matchCount: themesMatchCount },
     { id: 'limits', label: 'ASHRAE Limit & Pump', icon: Gauge, matchCount: limitsMatchCount },
+    { id: 'valveKv', label: 'Valve Kv', icon: Wrench, matchCount: valveKvMatchCount },
     { id: 'shortcuts', label: 'Keyboard Shortcuts', icon: Keyboard, matchCount: shortcutsMatchCount },
   ];
 
@@ -747,6 +826,123 @@ export function SettingsModal({
     );
   };
 
+  const renderAutosaveSetting = () => {
+    const formattedLastSaved = lastSavedAt
+      ? new Date(lastSavedAt).toLocaleTimeString([], {
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+        })
+      : null;
+
+    const statusLine = savedFileName
+      ? formattedLastSaved
+        ? `Linked file: ${savedFileName} · Last saved at ${formattedLastSaved}`
+        : `Linked file: ${savedFileName}`
+      : 'Save your project once (File -> Save) to enable automatic file saving.';
+
+    return (
+      <div
+        key="autosave"
+        className="space-y-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)] px-4 py-3.5"
+      >
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <div className="text-xs font-semibold text-[var(--color-foreground)]">
+              Autosave
+            </div>
+            <div className="text-[11px] text-[var(--color-muted)]">
+              Automatically save dirty changes back to your linked .headflow project file.
+            </div>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={autosavePrefs.enabled}
+            aria-label="Autosave"
+            onClick={() =>
+              setAutosavePrefs((prev) => ({
+                ...prev,
+                enabled: !prev.enabled,
+              }))
+            }
+            className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full transition ${
+              autosavePrefs.enabled
+                ? 'bg-[var(--accent-primary)]'
+                : 'bg-[color-mix(in_srgb,var(--color-foreground)_18%,transparent)]'
+            }`}
+          >
+            <span
+              className={`inline-block h-4 w-4 transform rounded-full shadow-xs transition ${
+                autosavePrefs.enabled
+                  ? 'translate-x-6 bg-[var(--accent-on-primary)]'
+                  : 'translate-x-1 bg-white'
+              }`}
+            />
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-t border-[var(--color-border)] pt-3">
+          <div className="flex items-center gap-2">
+            <span className="text-[11px] font-medium text-[var(--color-muted)]">
+              Interval
+            </span>
+            <div className="flex items-center rounded-xl border border-[var(--color-border)] bg-[var(--color-input-bg)] px-2.5 py-1 focus-within:border-[var(--accent-primary)] focus-within:ring-2 focus-within:ring-[var(--accent-ring)]">
+              <NumericInput
+                value={autosavePrefs.intervalMinutes}
+                onChange={(val) =>
+                  setAutosavePrefs((prev) => ({
+                    ...prev,
+                    intervalMinutes: Math.min(60, Math.max(1, Math.round(val))),
+                  }))
+                }
+                min={1}
+                max={60}
+                integerOnly
+                disabled={!autosavePrefs.enabled}
+                ariaLabel="Autosave interval in minutes"
+                className="eng-num w-10 bg-transparent text-right text-xs font-bold text-[var(--color-foreground)] focus:outline-none"
+              />
+              <span className="ml-1 text-[11px] font-medium text-[var(--color-muted)]">
+                min
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {AUTOSAVE_INTERVAL_CHIPS.map((minutes) => {
+              const active = autosavePrefs.intervalMinutes === minutes;
+              return (
+                <button
+                  key={minutes}
+                  type="button"
+                  disabled={!autosavePrefs.enabled}
+                  onClick={() =>
+                    setAutosavePrefs((prev) => ({
+                      ...prev,
+                      intervalMinutes: minutes,
+                    }))
+                  }
+                  className={`eng-num cursor-pointer rounded-full border px-2.5 py-0.5 text-[11px] font-semibold transition disabled:cursor-not-allowed disabled:opacity-45 ${
+                    active
+                      ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                      : 'border-[var(--color-border)] bg-[var(--color-input-bg)] text-[var(--color-muted)] hover:border-[var(--accent-border)] hover:text-[var(--color-foreground)]'
+                  }`}
+                >
+                  {minutes}m
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <p className="border-t border-[var(--color-border)] pt-2.5 text-[11px] text-[var(--color-muted)]">
+          {statusLine}
+        </p>
+      </div>
+    );
+  };
+
   const renderGeneralSettingById = (id: GeneralSettingId) => {
     switch (id) {
       case 'unitSystem':
@@ -757,6 +953,249 @@ export function SettingsModal({
         return renderLinkQuantitySetting();
       case 'autoSizeNewPipes':
         return renderAutoSizeNewPipesSetting();
+      case 'autosave':
+        return renderAutosaveSetting();
+    }
+  };
+
+  const activeKvCatalog: KvCatalogConfig = state.kvCatalog ?? DEFAULT_KV_CATALOG_CONFIG;
+  const activePreset = activeKvCatalog.preset ?? 'CRANE';
+  const activeOverrides = activeKvCatalog.overrides ?? {};
+  const overrideCount = Object.values(activeOverrides).filter(Boolean).length;
+
+  const updateKvCatalog = (next: KvCatalogConfig) => {
+    dispatch({ type: 'SET_KV_CATALOG', kvCatalog: next });
+  };
+
+  const renderValveKvGlobalPreset = () => (
+    <div
+      key="valveKvGlobalPreset"
+      className="space-y-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="text-xs font-semibold text-[var(--color-foreground)]">
+            Global Manufacturer Preset
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--color-muted)]">
+            Select the primary valve and strainer Kv catalog used when sizing fittings. Categories
+            or pipe sizes not published by the selected manufacturer automatically fall back to
+            Crane Fluid Systems.
+          </p>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="sr-only" htmlFor="kv-global-preset-select">
+          Global Manufacturer Preset
+        </label>
+        <select
+          id="kv-global-preset-select"
+          value={activePreset}
+          onChange={(event) => {
+            const nextPreset = event.target.value as KvManufacturerId;
+            updateKvCatalog({
+              preset: nextPreset,
+              overrides: { ...activeOverrides },
+            });
+          }}
+          className="apple-input min-w-[260px] flex-1 cursor-pointer px-3 py-2 text-xs font-semibold text-[var(--color-foreground)]"
+        >
+          {KV_MANUFACTURERS.map((mfr) => (
+            <option key={mfr.id} value={mfr.id}>
+              {mfr.id === 'CRANE' ? 'Crane Fluid Systems (Default)' : mfr.name}
+            </option>
+          ))}
+        </select>
+
+        {overrideCount > 0 && (
+          <button
+            type="button"
+            onClick={() => updateKvCatalog({ preset: activePreset, overrides: {} })}
+            className="inline-flex cursor-pointer items-center gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--color-foreground)] transition hover:border-[var(--accent-border)] hover:text-[var(--accent-primary)]"
+          >
+            <RotateCcw className="h-3 w-3" />
+            Clear Overrides ({overrideCount})
+          </button>
+        )}
+      </div>
+
+      <p className="text-[11px] leading-relaxed text-[var(--color-muted)]">
+        {KV_MANUFACTURER_MAP[activePreset].notes}
+      </p>
+    </div>
+  );
+
+  const renderValveKvOverrideRow = (cat: (typeof KV_VALVE_CATEGORIES)[number]) => {
+    const overrideMfr = activeOverrides[cat.id];
+    const effectiveMfr: KvManufacturerId = overrideMfr ?? activePreset;
+    const hasDirect = Boolean(KV_MANUFACTURER_MAP[effectiveMfr].seriesByCategory[cat.id]);
+    const craneHas = Boolean(KV_MANUFACTURER_MAP.CRANE.seriesByCategory[cat.id]);
+    const seriesLabel = KV_MANUFACTURER_MAP[effectiveMfr].seriesByCategory[cat.id];
+
+    return (
+      <div
+        key={cat.id}
+        className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+      >
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-semibold text-[var(--color-foreground)]">
+              {cat.label}
+            </span>
+            {hasDirect ? (
+              <span className="rounded-md border border-emerald-500/25 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-700 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300">
+                {KV_MANUFACTURER_MAP[effectiveMfr].name}
+                {seriesLabel ? ` · ${seriesLabel}` : ''}
+              </span>
+            ) : (
+              <span className="rounded-md border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-300">
+                {craneHas
+                  ? 'Crane fallback (Crane Fluid Systems)'
+                  : 'Crane fallback (TP-410 K = 3 * f_T)'}
+              </span>
+            )}
+          </div>
+          <p className="mt-0.5 text-[11px] text-[var(--color-muted)]">{cat.description}</p>
+        </div>
+
+        <select
+          aria-label={`Override manufacturer for ${cat.label}`}
+          value={overrideMfr ?? '__GLOBAL__'}
+          onChange={(event) => {
+            const val = event.target.value;
+            const nextOverrides: Partial<Record<KvValveCategory, KvManufacturerId>> = {
+              ...activeOverrides,
+            };
+            if (val === '__GLOBAL__') {
+              delete nextOverrides[cat.id];
+            } else {
+              nextOverrides[cat.id] = val as KvManufacturerId;
+            }
+            updateKvCatalog({
+              preset: activePreset,
+              overrides: nextOverrides,
+            });
+          }}
+          className="apple-input w-full cursor-pointer px-2.5 py-1.5 text-xs font-medium text-[var(--color-foreground)] sm:w-56 sm:shrink-0"
+        >
+          <option value="__GLOBAL__">
+            Follow Global Preset ({KV_MANUFACTURER_MAP[activePreset].name})
+          </option>
+          {KV_MANUFACTURERS.map((mfr) => (
+            <option key={mfr.id} value={mfr.id}>
+              {mfr.id === 'CRANE' ? 'Crane Fluid Systems (Default)' : mfr.name}
+            </option>
+          ))}
+        </select>
+      </div>
+    );
+  };
+
+  const renderValveKvOverrides = (forceExpanded = false) => {
+    const isExpanded = forceExpanded || kvOverridesOpen;
+    return (
+      <div
+        key="valveKvOverrides"
+        className="overflow-hidden rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)]"
+      >
+        <button
+          type="button"
+          onClick={() => setKvOverridesOpen((prev) => !prev)}
+          aria-expanded={isExpanded}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3 text-left transition hover:bg-[color-mix(in_srgb,var(--color-foreground)_3%,transparent)]"
+        >
+          <div className="flex items-center gap-2">
+            {isExpanded ? (
+              <ChevronDown className="h-4 w-4 text-[var(--color-muted)]" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-[var(--color-muted)]" />
+            )}
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--color-foreground)]">
+                  Per-Valve Type Overrides
+                </span>
+                {overrideCount > 0 && (
+                  <span className="theme-accent-pill eng-num rounded-full px-1.5 py-0.5 text-[10px] font-bold">
+                    {overrideCount} active
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--color-muted)]">
+                Override individual valve or strainer categories independently of the global preset.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-medium text-[var(--color-muted)]">
+            {isExpanded ? 'Hide' : 'Show'}
+          </span>
+        </button>
+
+        {isExpanded && (
+          <div className="divide-y divide-[var(--color-border)] border-t border-[var(--color-border)]">
+            {KV_VALVE_CATEGORIES.map((cat) => renderValveKvOverrideRow(cat))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderValveKvPreviewTables = (forceExpanded = false) => {
+    const isExpanded = forceExpanded || kvPreviewOpen;
+    return (
+      <div
+        key="valveKvPreviewTables"
+        className="space-y-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface-elevated)] p-4"
+      >
+        <button
+          type="button"
+          onClick={() => setKvPreviewOpen((prev) => !prev)}
+          aria-expanded={isExpanded}
+          className="flex w-full cursor-pointer items-center justify-between gap-3 text-left"
+        >
+          <div className="flex items-center gap-2">
+            {isExpanded ? (
+              <ChevronDown className="h-4 w-4 text-[var(--color-muted)]" />
+            ) : (
+              <ChevronRight className="h-4 w-4 text-[var(--color-muted)]" />
+            )}
+            <div>
+              <div className="text-xs font-semibold text-[var(--color-foreground)]">
+                Preview Kv Tables
+              </div>
+              <p className="text-[11px] text-[var(--color-muted)]">
+                Inspect tabulated Kv and equivalent Cv values across all 7 manufacturers.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1 text-[11px] font-semibold text-[var(--color-foreground)]">
+            {isExpanded ? 'Collapse Tables' : 'Expand Tables'}
+          </span>
+        </button>
+
+        {isExpanded && (
+          <div className="pt-1">
+            <KvTableViewer kvCatalog={activeKvCatalog} />
+          </div>
+        )}
+
+        <div className="flex items-start gap-2 rounded-xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3 py-2 text-[11px] leading-relaxed text-[var(--color-foreground)]">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" />
+          <p>{KV_CATALOG_DISCLAIMER}</p>
+        </div>
+      </div>
+    );
+  };
+
+  const renderValveKvSettingById = (id: ValveKvSettingId) => {
+    switch (id) {
+      case 'globalPreset':
+        return renderValveKvGlobalPreset();
+      case 'overrides':
+        return renderValveKvOverrides(true);
+      case 'previewTables':
+        return renderValveKvPreviewTables(true);
     }
   };
 
@@ -1192,7 +1631,7 @@ export function SettingsModal({
                 Settings
               </h2>
               <p className="text-[11px] text-[var(--color-muted)]">
-                Themes, unit system, hydraulic limits, pump efficiency, and shortcuts.
+                Themes, unit system, autosave, hydraulic limits, valve Kv catalog, and shortcuts.
               </p>
             </div>
           </div>
@@ -1218,7 +1657,7 @@ export function SettingsModal({
                 setRecordingAction(null);
                 setSearchQuery(event.target.value);
               }}
-              placeholder="Search settings, themes, units, limits, shortcuts..."
+              placeholder="Search settings, themes, units, autosave, valve Kv, limits, shortcuts..."
               aria-label="Search settings"
               className="apple-input w-full py-2 pr-9 pl-9 text-xs font-medium placeholder:text-[var(--color-muted)]"
             />
@@ -1236,11 +1675,11 @@ export function SettingsModal({
           </div>
 
           {/* Apple macOS Segmented Pill Tab Switcher */}
-          <div className="flex items-center justify-center">
+          <div className="flex items-center justify-center overflow-x-auto">
             <div
               role="tablist"
               aria-label="Settings sections"
-              className="inline-flex w-full max-w-2xl items-center rounded-[12px] border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-foreground)_5%,transparent)] p-0.5"
+              className="inline-flex w-full min-w-max items-center rounded-[12px] border border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-foreground)_5%,transparent)] p-0.5"
             >
               {tabs.map((tab) => {
                 const Icon = tab.icon;
@@ -1297,8 +1736,8 @@ export function SettingsModal({
                   No settings match &ldquo;{trimmedQuery}&rdquo;
                 </p>
                 <p className="mt-1 max-w-sm text-xs text-[var(--color-muted)]">
-                  Try searching for theme, ocean, volt, SI, GPM, kPa, viscosity, ASHRAE velocity,
-                  safety factor, motor efficiency, or keyboard shortcuts.
+                  Try searching for theme, ocean, SI, GPM, autosave, Kv, Danfoss, Herz, ASHRAE
+                  velocity, safety factor, or keyboard shortcuts.
                 </p>
                 <button
                   type="button"
@@ -1413,6 +1852,24 @@ export function SettingsModal({
                   </section>
                 )}
 
+                {/* Valve Kv Matches */}
+                {valveKvMatchCount > 0 && (
+                  <section className="space-y-4">
+                    <div className="flex items-center gap-2 border-b border-[var(--color-border)] pb-1.5">
+                      <Wrench className="theme-accent-text h-3.5 w-3.5" />
+                      <h3 className="text-[11px] font-semibold uppercase tracking-wider text-[var(--color-foreground)]">
+                        Valve Kv
+                      </h3>
+                      <span className="theme-accent-pill eng-num rounded-full px-1.5 py-0.5 text-[10px] font-bold">
+                        {valveKvMatchCount}
+                      </span>
+                    </div>
+                    <div className="space-y-4">
+                      {matchingValveKvIds.map((id) => renderValveKvSettingById(id))}
+                    </div>
+                  </section>
+                )}
+
                 {/* Keyboard Shortcut Matches */}
                 {shortcutsMatchCount > 0 && (
                   <section className="space-y-3">
@@ -1441,6 +1898,7 @@ export function SettingsModal({
                   {renderViscosityUnitSetting()}
                   {renderLinkQuantitySetting()}
                   {renderAutoSizeNewPipesSetting()}
+                  {renderAutosaveSetting()}
                 </div>
               )}
 
@@ -1513,7 +1971,16 @@ export function SettingsModal({
                 </div>
               )}
 
-              {/* TAB 4: KEYBOARD SHORTCUTS */}
+              {/* TAB 4: VALVE KV */}
+              {activeTab === 'valveKv' && (
+                <div className="space-y-4">
+                  {renderValveKvGlobalPreset()}
+                  {renderValveKvOverrides(false)}
+                  {renderValveKvPreviewTables(false)}
+                </div>
+              )}
+
+              {/* TAB 5: KEYBOARD SHORTCUTS */}
               {activeTab === 'shortcuts' && (
                 <div className="space-y-4">
                   <div className="rounded-2xl border border-[var(--accent-border)] bg-[var(--accent-soft)] px-3.5 py-2.5 text-[11px] text-[var(--color-foreground)]">

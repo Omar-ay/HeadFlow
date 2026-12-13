@@ -9,8 +9,8 @@ export const IEC_WATER_REF_DENSITY_KG_M3 = 1000.0;
 /** Exact conversion factor: 1 kg/m³ = 0.062427960576 lb/ft³ (from 0.3048³ / 0.45359237). */
 export const KG_M3_TO_LB_FT3 = 0.062427960576;
 
-/** Standard default water temperature (20.0 °C) unless changed by the user or sample project. */
-export const DEFAULT_CHW_TEMP_C = 20.0;
+/** Standard default water temperature (7.0 °C) unless changed by the user or sample project. */
+export const DEFAULT_CHW_TEMP_C = 7.0;
 export const MIN_WATER_TEMP_C = 4.0;
 export const MAX_WATER_TEMP_C = 100.0;
 
