@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { isTauri } from '@tauri-apps/api/core';
 import { RefreshCw, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
@@ -94,9 +95,10 @@ export function usePwaInstall() {
 }
 
 /**
- * Optional non-blocking update banner shown when a new Service Worker version is ready.
+ * Optional non-blocking update banner shown when a new Service Worker version is ready
+ * in browser/PWA mode. Disabled inside Tauri desktop so WebView2 never caches stale bundles.
  */
-export function PwaUpdateBanner() {
+function WebPwaUpdateBanner() {
   const {
     needRefresh: [needRefresh, setNeedRefresh],
     updateServiceWorker,
@@ -149,4 +151,11 @@ export function PwaUpdateBanner() {
       </div>
     </div>
   );
+}
+
+export function PwaUpdateBanner() {
+  if (typeof window !== 'undefined' && isTauri()) {
+    return null;
+  }
+  return <WebPwaUpdateBanner />;
 }

@@ -41,8 +41,25 @@ fn write_binary_file(path: String, bytes: Vec<u8>) -> Result<(), String> {
     fs::write(&target, &bytes).map_err(|e| e.to_string())
 }
 
+fn purge_legacy_webview_service_worker() {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let sw_dir = PathBuf::from(local_app_data)
+                .join("com.omarayyash.headflow")
+                .join("EBWebView")
+                .join("Default")
+                .join("Service Worker");
+            if sw_dir.exists() {
+                let _ = fs::remove_dir_all(&sw_dir);
+            }
+        }
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    purge_legacy_webview_service_worker();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
